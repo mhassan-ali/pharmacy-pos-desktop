@@ -56,8 +56,8 @@ function seedDatabase(testAppData) {
   const { db } = require('../api/sqlite');
 
   const password = require('bcrypt').hashSync('quickadd-password-123', 10);
-  db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings)
-    VALUES (1,'admin','Owner Admin',?,1,1,1,1,1)`).run(password);
+  db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings,is_owner)
+    VALUES (1,'admin','Owner Admin',?,1,1,1,1,1,1)`).run(password);
 
   db.prepare(`INSERT OR IGNORE INTO categories(id,name,data_json)
     VALUES (1,'Tablets & Capsules','{"name":"Tablets & Capsules"}')`).run();

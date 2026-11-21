@@ -125,6 +125,11 @@ $(document).ready(function () {
       });
 
     // Financial performance / Profit section (restricted to authorized roles)
+    const curUser = storage.get("user") || storage.get("auth");
+    if (!isOwnerUser(curUser)) {
+      $("#dash_profit_section").hide();
+      return;
+    }
     apiAjax("reports/dashboard-profit", { type: "GET" })
       .done(function (res) {
         renderDashboardProfit(res);
@@ -702,6 +707,12 @@ $(document).ready(function () {
       });
   }
 
+  function isOwnerUser(user) {
+    if (!user) return false;
+    return Number(user.is_owner) === 1 || user.is_owner === true;
+  }
+  window.isOwnerUser = isOwnerUser;
+
   function renderPurchasesTable(purchases) {
     const $tbody = $("#purchases_table_body");
     $tbody.empty();
@@ -710,6 +721,9 @@ $(document).ready(function () {
       $tbody.html('<tr><td colspan="8" class="text-center text-muted p-4">No purchases found. Click "New Purchase" to record one.</td></tr>');
       return;
     }
+
+    const curUser = storage.get("user") || storage.get("auth");
+    const isOwner = isOwnerUser(curUser);
 
     purchases.forEach(function (p) {
       const statusClass = `badge-${p.purchase_status}`;
@@ -727,6 +741,7 @@ $(document).ready(function () {
           <td>
             <div class="btn-group btn-group-xs">
               <button class="btn btn-default btn-xs btn-view-purchase" data-id="${p.id}" title="View"><i class="fa fa-eye"></i></button>
+              ${isOwner && p.purchase_status !== 'cancelled' ? `<button class="btn btn-primary btn-xs btn-edit-purchase" data-id="${p.id}" title="Edit Purchase"><i class="fa fa-pencil"></i> Edit</button>` : ''}
               ${p.purchase_status === 'draft' ? `<button class="btn btn-success btn-xs btn-receive-purchase" data-id="${p.id}" title="Receive Stock"><i class="fa fa-check"></i> Receive</button>` : ''}
               ${p.purchase_status === 'received' ? `<button class="btn btn-warning btn-xs btn-return-purchase" data-id="${p.id}" title="Return Items"><i class="fa fa-reply"></i> Return</button>` : ''}
             </div>
@@ -1307,15 +1322,24 @@ $(document).ready(function () {
         $("#vpur_paid").text(formatMoney(p.paid));
         $("#vpur_outstanding").text(formatMoney(p.outstanding));
 
+        if (p.last_edited) {
+          const editedDate = p.last_edited.date_formatted || p.last_edited.date || 'recently';
+          const editedUser = p.last_edited.user || 'Owner';
+          $("#vpur_edited_badge").html(`<i class="fa fa-info-circle"></i> Edited on <strong>${escapeHtml(editedDate)}</strong> by <strong>${escapeHtml(editedUser)}</strong>`).show();
+        } else {
+          $("#vpur_edited_badge").hide();
+        }
+
         const $tbody = $("#vpur_items_tbody");
         $tbody.empty();
         (p.items || []).forEach(function (it) {
           const discText = (it.discount_percent && Number(it.discount_percent) > 0) ? `${it.discount_percent}%` : '-';
+          const touchedBadge = it.is_touched ? `<span class="label label-warning m-l-5" title="${escapeHtml((it.touch_reasons || []).join(', '))}"><i class="fa fa-lock"></i> Locked</span>` : '';
           $tbody.append(`
             <tr>
-              <td><strong>${it.product_name}</strong></td>
-              <td>${it.batch_number}</td>
-              <td>${it.expiry_date}</td>
+              <td><strong>${escapeHtml(it.product_name)}</strong>${touchedBadge}</td>
+              <td>${escapeHtml(it.batch_number)}</td>
+              <td>${escapeHtml(it.expiry_date)}</td>
               <td>${it.pack_display ? escapeHtml(it.pack_display) : it.quantity} ${it.bonus_quantity > 0 ? `(+${it.bonus_quantity} bonus)` : ''}</td>
               <td>${formatMoney(it.unit_cost)}</td>
               <td>${discText}</td>
@@ -1325,6 +1349,485 @@ $(document).ready(function () {
         });
 
         $("#modal_view_purchase").modal("show");
+      });
+  });
+
+  // =========================================================================
+  // EDIT PURCHASE (OWNER ONLY)
+  // =========================================================================
+  let currentEditingPurchase = null;
+  let editPurchaseSubmitting = false;
+
+  $(document).on("click", ".btn-edit-purchase", async function () {
+    const id = $(this).data("id");
+    try {
+      await Promise.all([
+        (cachedSuppliers && cachedSuppliers.length > 0) ? Promise.resolve(cachedSuppliers) : apiAjax("suppliers/all", { type: "GET" }).then(s => { cachedSuppliers = s || []; }),
+        loadProductsForPurchase(false)
+      ]);
+
+      const p = await apiAjax(`purchases/${id}`, { type: "GET" });
+      currentEditingPurchase = p;
+
+      $("#edit_pur_id").val(p.id);
+      $("#edit_pur_updated_at").val(p.updated_at || "");
+      $("#edit_pur_inv_display").text(p.invoice_no);
+      $("#edit_pur_invoice_no").val(p.invoice_no);
+      $("#edit_pur_date_input").val(p.invoice_date ? moment(p.invoice_date).format("YYYY-MM-DD") : "");
+      $("#edit_pur_due_date_input").val(p.due_date ? moment(p.due_date).format("YYYY-MM-DD") : "");
+      $("#edit_pur_notes").val(p.notes || "");
+
+      $("#edit_pur_supplier_select").val(String(p.supplier_id));
+      $("#edit_pur_supplier_search").val(p.supplier_name || "");
+
+      const anyTouched = (p.items || []).some(it => it.is_touched);
+      const hasPaid = Number(p.paid) > 0;
+      if (p.purchase_status === 'received' && (anyTouched || hasPaid)) {
+        $("#edit_pur_supplier_search").prop("disabled", true);
+        $("#edit_pur_supplier_locked_note").show();
+      } else {
+        $("#edit_pur_supplier_search").prop("disabled", false);
+        $("#edit_pur_supplier_locked_note").hide();
+      }
+
+      $("#edit_pur_status_badge").html(`<span class="badge-status badge-${p.purchase_status}">${p.purchase_status}</span>`);
+      $("#edit_pur_paid_display").text(formatMoney(p.paid));
+      $("#edit_pur_orig_total_display").text(formatMoney(p.total));
+      $("#edit_pur_summary_paid").text(formatMoney(p.paid).replace("PKR ", ""));
+
+      $("#edit_pur_medicine_search").val("");
+      $("#edit_pur_medicine_results").hide();
+      $("#edit_purchase_items_cards").empty();
+
+      (p.items || []).forEach(function (item) {
+        const prod = (cachedProductsList || []).find(pr => String(pr._id) === String(item.product_id)) || {
+          _id: item.product_id,
+          name: item.product_name,
+          barcode: item.barcode || "",
+          base_unit: item.base_unit || null,
+          units_per_box: item.purchase_unit === 'box' ? item.units_per_pack : null,
+          units_per_strip: item.purchase_unit === 'strip' ? item.units_per_pack : null
+        };
+        addEditPurchaseItemCard(prod, item);
+      });
+
+      recalculateEditPurchaseTotal();
+      $("#modal_edit_purchase").modal("show");
+    } catch (err) {
+      notiflix.Report.failure("Error", err.responseJSON?.message || err.responseJSON?.error || "Failed to load purchase for editing.", "Ok");
+    }
+  });
+
+  function addEditPurchaseItemCard(product, item = null) {
+    const cardId = `edit_pur_item_${Date.now()}_${Math.random().toString().slice(2, 6)}`;
+    const isTouched = item && item.is_touched;
+    const touchReasons = item && item.touch_reasons ? item.touch_reasons : [];
+
+    const qtyValue = item && item.quantity != null ? item.quantity : 1;
+    const costValue = item && item.unit_cost != null ? String(item.unit_cost).replace(/[^0-9.]/g, '') : (product.cost != null ? String(product.cost).replace(/[^0-9.]/g, '') : "0.00");
+    const discValue = item && item.discount_percent != null && Number(item.discount_percent) > 0 ? item.discount_percent : "";
+    const batchValue = item && item.batch_number != null ? escapeHtml(item.batch_number) : "";
+    let expiryValue = "";
+    if (item && item.expiry_date) {
+      const expMoment = moment(item.expiry_date, ["YYYY-MM-DD", "DD-MMM-YYYY"]);
+      expiryValue = expMoment.isValid() ? expMoment.format("YYYY-MM-DD") : item.expiry_date;
+    }
+    const bonusValue = item && item.bonus_quantity != null ? item.bonus_quantity : "0";
+
+    const hasBox = product.units_per_box != null && Number(product.units_per_box) > 1;
+    const hasStrip = product.units_per_strip != null && Number(product.units_per_strip) > 1;
+    const hasPack = hasBox || hasStrip;
+
+    let selectedUnit = item && item.purchase_unit ? item.purchase_unit : (hasBox ? "box" : (hasStrip ? "strip" : "base"));
+    let defaultUnitsPerPack = item && item.units_per_pack ? item.units_per_pack : (selectedUnit === "box" ? product.units_per_box : (selectedUnit === "strip" ? product.units_per_strip : 1));
+
+    let packControlsHtml = "";
+    if (hasPack) {
+      let unitOptions = "";
+      if (hasBox) unitOptions += `<option value="box" data-u="${product.units_per_box}" ${selectedUnit === 'box' ? 'selected' : ''}>Box (${product.units_per_box} ${product.base_unit || 'units'})</option>`;
+      if (hasStrip) unitOptions += `<option value="strip" data-u="${product.units_per_strip}" ${selectedUnit === 'strip' ? 'selected' : ''}>Strip (${product.units_per_strip} ${product.base_unit || 'units'})</option>`;
+      unitOptions += `<option value="base" data-u="1" ${selectedUnit === 'base' ? 'selected' : ''}>${product.base_unit || 'Base Unit'}</option>`;
+
+      packControlsHtml = `
+        <div class="purchase-pack-row row m-b-5" style="margin-left:0; margin-right:0; padding:6px 0; border-bottom:1px dashed #e2e8f0;">
+          <div class="col-xs-6" style="padding-left:0;">
+            <label style="font-size:11px; margin-bottom:2px;">Purchase Unit</label>
+            <select class="form-control input-sm edit-pur-item-unit" ${isTouched ? 'disabled title="Locked: stock already sold/consumed"' : ''}>${unitOptions}</select>
+          </div>
+          <div class="col-xs-6" style="padding-right:0;">
+            <label style="font-size:11px; margin-bottom:2px;">Units per Pack</label>
+            <input type="number" min="1" step="1" class="form-control input-sm edit-pur-item-units-per-pack" value="${defaultUnitsPerPack}" ${isTouched ? 'disabled title="Locked: stock already sold/consumed"' : ''} required />
+          </div>
+        </div>
+      `;
+    }
+
+    const qtyNum = Number(qtyValue) || 1;
+    const costNum = moneyCents(costValue) || 0;
+    const discNum = parseFloat(discValue) || 0;
+    const grossCents = qtyNum * costNum;
+    const discCents = Math.round(grossCents * (discNum / 100));
+    const lineTotalCents = Math.max(0, grossCents - discCents);
+    const lineTotalText = centsText(lineTotalCents);
+
+    const lockedBadge = isTouched
+      ? `<span class="label label-warning" title="${escapeHtml(touchReasons.join(', '))}"><i class="fa fa-lock"></i> Locked (${escapeHtml(touchReasons[0] || 'consumed')})</span>`
+      : '';
+    const removeBtn = isTouched
+      ? `<button type="button" class="btn btn-link text-muted" disabled title="Cannot remove line: stock consumed or sold"><i class="fa fa-lock"></i></button>`
+      : `<button type="button" class="btn btn-link text-danger btn-remove-edit-pur-row" title="Remove medicine"><i class="fa fa-trash"></i></button>`;
+
+    const card = `
+      <div class="purchase-item-card edit-purchase-item-card" id="${cardId}" data-product-id="${product._id}" data-item-id="${item ? item.id : ''}" data-touched="${isTouched ? 'true' : 'false'}" data-orig-base-qty="${item ? (item.base_quantity != null ? item.base_quantity : ((Number(item.quantity) + (Number(item.bonus_quantity) || 0)) * (Number(item.units_per_pack) || 1))) : 0}">
+        <div class="purchase-item-card-header">
+          <div>
+            <strong>${escapeHtml(product.name)}</strong>
+            <small class="text-muted">SKU ${escapeHtml(product.barcode || '')}</small>
+            ${lockedBadge}
+          </div>
+          ${removeBtn}
+        </div>
+        ${packControlsHtml}
+        <div class="purchase-item-fields">
+          <div><label>Quantity</label><input type="number" min="1" step="1" class="form-control edit-pur-item-qty" value="${qtyValue}" ${isTouched ? 'disabled title="Locked: stock consumed/sold"' : ''} required /></div>
+          <div><label>Purchase Price</label><input type="number" min="0" step="0.01" class="form-control edit-pur-item-cost" value="${costValue}" ${isTouched ? 'disabled title="Locked: stock consumed/sold"' : ''} placeholder="0.00" required /></div>
+          <div><label>Discount %</label><div class="input-group"><input type="number" min="0" max="100" step="0.01" class="form-control edit-pur-item-discount" value="${discValue}" ${isTouched ? 'disabled title="Locked: stock consumed/sold"' : ''} placeholder="0" /><span class="input-group-addon">%</span></div></div>
+          <div><label>Line Total</label><div class="purchase-line-total">PKR <span class="edit-pur-item-linetotal">${lineTotalText}</span></div></div>
+          <div><label>Batch Number</label><input type="text" class="form-control edit-pur-item-batch" value="${batchValue}" placeholder="Batch #" required /></div>
+          <div><label>Expiry Date</label><input type="date" class="form-control edit-pur-item-expiry" value="${expiryValue}" required /></div>
+          <div><label>Bonus Qty</label><input type="number" min="0" step="1" class="form-control edit-pur-item-bonus" value="${bonusValue}" ${isTouched ? 'disabled title="Locked: stock consumed/sold"' : ''} /></div>
+        </div>
+        <div class="edit-pur-item-live-preview text-info" style="font-size:11px; font-weight:600; margin-top:5px; display:none;"></div>
+      </div>`;
+
+    $("#edit_purchase_items_cards").append(card);
+    const $newCard = $(`#${cardId}`);
+    updateEditPurchaseCardPreview($newCard);
+    return $newCard;
+  }
+
+  function updateEditPurchaseCardPreview($card) {
+    const prodId = $card.data("product-id");
+    const prod = (cachedProductsList || []).find(p => String(p._id) === String(prodId));
+    const baseName = prod && prod.base_unit ? prod.base_unit : "unit";
+    const qty = Number($card.find(".edit-pur-item-qty").val()) || 0;
+    const bonus = Number($card.find(".edit-pur-item-bonus").val()) || 0;
+    const uPerPack = Number($card.find(".edit-pur-item-units-per-pack").val()) || 1;
+    const costCents = moneyCents($card.find(".edit-pur-item-cost").val()) || 0;
+    const discInput = $card.find(".edit-pur-item-discount").val().trim();
+    const discPct = discInput === "" ? 0 : parseFloat(discInput);
+    const validPct = (isNaN(discPct) || discPct < 0) ? 0 : Math.min(100, discPct);
+
+    const grossLineTotalCents = qty * costCents;
+    const discCents = Math.round(grossLineTotalCents * (validPct / 100));
+    const netLineTotalCents = Math.max(0, grossLineTotalCents - discCents);
+    const totalBaseUnits = (qty + bonus) * uPerPack;
+
+    if (totalBaseUnits > 0 && (uPerPack > 1 || bonus > 0)) {
+      const netUnitCost = (netLineTotalCents / 100) / totalBaseUnits;
+      const basePlural = totalBaseUnits === 1 ? baseName : (baseName.endsWith('s') ? baseName : (baseName.toLowerCase() === 'box' ? 'Boxes' : baseName + 's'));
+      let previewText = "";
+      if (bonus > 0) {
+        previewText = `= ${totalBaseUnits} ${basePlural} (incl. ${bonus * uPerPack} bonus), diluted cost PKR ${netUnitCost.toFixed(2)} per ${baseName}`;
+      } else {
+        previewText = `= ${totalBaseUnits} ${basePlural}, cost PKR ${netUnitCost.toFixed(2)} per ${baseName}`;
+      }
+      $card.find(".edit-pur-item-live-preview").show().text(previewText);
+    } else {
+      $card.find(".edit-pur-item-live-preview").hide().empty();
+    }
+  }
+
+  function recalculateEditPurchaseTotal() {
+    let totalCents = 0;
+    let netStockDelta = 0;
+
+    $("#edit_purchase_items_cards .edit-purchase-item-card").each(function () {
+      const qty = Number($(this).find(".edit-pur-item-qty").val()) || 0;
+      const bonus = Number($(this).find(".edit-pur-item-bonus").val()) || 0;
+      const uPerPack = Number($(this).find(".edit-pur-item-units-per-pack").val()) || 1;
+      const costCents = moneyCents($(this).find(".edit-pur-item-cost").val()) || 0;
+      const discInput = $(this).find(".edit-pur-item-discount").val().trim();
+      const discPct = discInput === "" ? 0 : parseFloat(discInput);
+      const validPct = (isNaN(discPct) || discPct < 0) ? 0 : Math.min(100, discPct);
+
+      const grossCents = qty * costCents;
+      const discCents = Math.round(grossCents * (validPct / 100));
+      const lineTotalCents = Math.max(0, grossCents - discCents);
+      totalCents += lineTotalCents;
+
+      const newBaseQty = (qty + bonus) * uPerPack;
+      const origBaseQty = Number($(this).data("orig-base-qty")) || 0;
+      netStockDelta += (newBaseQty - origBaseQty);
+    });
+
+    const origTotalCents = currentEditingPurchase ? Math.round(Number(currentEditingPurchase.total) * 100) : 0;
+    const paidCents = currentEditingPurchase ? Math.round(Number(currentEditingPurchase.paid) * 100) : 0;
+    const remainingCents = Math.max(0, totalCents - paidCents);
+    const moneyDeltaCents = totalCents - origTotalCents;
+
+    $("#edit_pur_grand_total").text(centsText(totalCents));
+    $("#edit_pur_summary_remaining").text(centsText(remainingCents));
+    $("#edit_pur_new_balance_display").text(centsText(remainingCents));
+
+    const $panel = $("#edit_purchase_warning_panel");
+    const deltaSign = moneyDeltaCents >= 0 ? "+" : "-";
+    const deltaMoneyText = `${deltaSign}PKR ${Math.abs(moneyDeltaCents / 100).toFixed(2)}`;
+    const stockSign = netStockDelta >= 0 ? "+" : "";
+    const deltaStockText = `${stockSign}${netStockDelta} base units`;
+
+    let panelHtml = "";
+    if (totalCents < paidCents) {
+      panelHtml = `
+        <div class="alert alert-danger" style="margin-bottom:0; font-size:13px;">
+          <i class="fa fa-ban"></i> <strong>Payment Excess Error:</strong> Revised purchase total (PKR ${centsText(totalCents)}) is less than amount already paid (PKR ${centsText(paidCents)}). You cannot lower the purchase total below what was paid without recording a supplier refund or payment adjustment first.
+        </div>
+      `;
+      $("#btn_save_edit_purchase").prop("disabled", true);
+    } else {
+      $("#btn_save_edit_purchase").prop("disabled", false);
+      const moneyClass = moneyDeltaCents > 0 ? "text-danger" : (moneyDeltaCents < 0 ? "text-success" : "text-muted");
+      const stockClass = netStockDelta > 0 ? "text-success" : (netStockDelta < 0 ? "text-warning" : "text-muted");
+      const apEffect = moneyDeltaCents > 0 ? `Increases supplier payable by ${deltaMoneyText}` : (moneyDeltaCents < 0 ? `Decreases supplier payable by PKR ${(Math.abs(moneyDeltaCents) / 100).toFixed(2)}` : "No change to supplier balance");
+
+      panelHtml = `
+        <div class="alert alert-info" style="margin-bottom:0; font-size:12px; padding:10px 14px;">
+          <div style="font-weight:700; margin-bottom:4px;"><i class="fa fa-info-circle"></i> Change Impact Preview:</div>
+          <div class="row">
+            <div class="col-xs-4">Invoice Delta: <strong class="${moneyClass}">${deltaMoneyText}</strong></div>
+            <div class="col-xs-4">Net Stock Impact: <strong class="${stockClass}">${deltaStockText}</strong></div>
+            <div class="col-xs-4">AP Effect: <strong>${apEffect}</strong></div>
+          </div>
+        </div>
+      `;
+    }
+    $panel.html(panelHtml).show();
+    return totalCents;
+  }
+
+  $(document).on("input change", ".edit-pur-item-qty, .edit-pur-item-cost, .edit-pur-item-discount, .edit-pur-item-bonus, .edit-pur-item-units-per-pack", function () {
+    const $card = $(this).closest(".edit-purchase-item-card");
+    const qty = Number($card.find(".edit-pur-item-qty").val()) || 0;
+    const costCents = moneyCents($card.find(".edit-pur-item-cost").val()) || 0;
+    const discInput = $card.find(".edit-pur-item-discount").val().trim();
+    const discPct = discInput === "" ? 0 : parseFloat(discInput);
+
+    if (isNaN(discPct) || discPct < 0 || discPct > 100) {
+      $card.find(".edit-pur-item-discount").css("border-color", "#ef4444");
+    } else {
+      $card.find(".edit-pur-item-discount").css("border-color", "");
+    }
+
+    const validPct = (isNaN(discPct) || discPct < 0) ? 0 : Math.min(100, discPct);
+    const grossCents = qty * costCents;
+    const discCents = Math.round(grossCents * (validPct / 100));
+    const lineTotalCents = Math.max(0, grossCents - discCents);
+    $card.find(".edit-pur-item-linetotal").text(centsText(lineTotalCents));
+    recalculateEditPurchaseTotal();
+    updateEditPurchaseCardPreview($card);
+  });
+
+  $(document).on("change", ".edit-pur-item-unit", function () {
+    const $card = $(this).closest(".edit-purchase-item-card");
+    const prodId = $card.data("product-id");
+    const prod = (cachedProductsList || []).find(p => String(p._id) === String(prodId));
+    const selUnit = $(this).val();
+    let u = 1;
+    if (selUnit === "box" && prod && prod.units_per_box) u = prod.units_per_box;
+    else if (selUnit === "strip" && prod && prod.units_per_strip) u = prod.units_per_strip;
+    $card.find(".edit-pur-item-units-per-pack").val(u);
+    updateEditPurchaseCardPreview($card);
+    recalculateEditPurchaseTotal();
+  });
+
+  $(document).on("click", ".btn-remove-edit-pur-row", function () {
+    $(this).closest(".edit-purchase-item-card").remove();
+    recalculateEditPurchaseTotal();
+  });
+
+  function renderEditPurchaseMedicineResults(query) {
+    const q = String(query || "").trim().toLowerCase();
+    const matches = (cachedProductsList || []).filter(p => !q || productSearchText(p).includes(q)).slice(0, 12);
+    const $results = $("#edit_pur_medicine_results").empty();
+    if (matches.length === 0) {
+      $results.html('<div class="purchase-search-no-results">No medicines found.</div>').show();
+      return;
+    }
+    matches.forEach(function (product) {
+      $("<button>", { type: "button", class: "purchase-search-option", "data-id": product._id })
+        .append(
+          $("<strong>").text(product.name),
+          $("<small>").text(`${product.category || "Uncategorized"} • SKU ${product.barcode || "N/A"}`)
+        )
+        .appendTo($results);
+    });
+    $results.show();
+  }
+
+  $(document).on("focus input", "#edit_pur_medicine_search", function () {
+    renderEditPurchaseMedicineResults($(this).val());
+  });
+
+  $(document).on("click", "#edit_pur_medicine_results .purchase-search-option", function () {
+    const prodId = $(this).data("id");
+    const product = (cachedProductsList || []).find(p => String(p._id) === String(prodId));
+    if (product) {
+      addEditPurchaseItemCard(product, null);
+      $("#edit_pur_medicine_search").val("");
+      $("#edit_pur_medicine_results").hide();
+      recalculateEditPurchaseTotal();
+    }
+  });
+
+  function renderEditPurchaseSupplierResults(query) {
+    const q = String(query || "").trim().toLowerCase();
+    const matches = (cachedSuppliers || []).filter(function (supplier) {
+      return supplier.status !== "inactive" && (!q || supplier.name.toLowerCase().includes(q) || String(supplier.phone || "").includes(q));
+    }).slice(0, 10);
+    const $results = $("#edit_pur_supplier_results").empty();
+    if (matches.length === 0) {
+      $results.html('<div class="purchase-search-no-results">No matching supplier.</div>').show();
+      return;
+    }
+    matches.forEach(function (supplier) {
+      $("<button>", { type: "button", class: "purchase-search-option", "data-id": supplier.id })
+        .append($("<strong>").text(supplier.name), $("<small>").text(supplier.phone || "No phone number"))
+        .appendTo($results);
+    });
+    $results.show();
+  }
+
+  $(document).on("focus input", "#edit_pur_supplier_search", function () {
+    renderEditPurchaseSupplierResults($(this).val());
+  });
+
+  $(document).on("click", "#edit_pur_supplier_results .purchase-search-option", function () {
+    const suppId = $(this).data("id");
+    const supplier = (cachedSuppliers || []).find(s => String(s.id) === String(suppId));
+    if (supplier) {
+      $("#edit_pur_supplier_select").val(String(supplier.id));
+      $("#edit_pur_supplier_search").val(supplier.name);
+      $("#edit_pur_supplier_results").hide();
+    }
+  });
+
+  $(document).on("click", function (e) {
+    if (!$(e.target).closest("#edit_pur_medicine_search, #edit_pur_medicine_results").length) {
+      $("#edit_pur_medicine_results").hide();
+    }
+    if (!$(e.target).closest("#edit_pur_supplier_search, #edit_pur_supplier_results").length) {
+      $("#edit_pur_supplier_results").hide();
+    }
+  });
+
+  $(document).on("submit", "#form_edit_purchase", function (e) {
+    e.preventDefault();
+    if (editPurchaseSubmitting) return;
+
+    const purId = $("#edit_pur_id").val();
+    const updatedAt = $("#edit_pur_updated_at").val();
+    const supplierId = $("#edit_pur_supplier_select").val();
+    const invoiceNo = $("#edit_pur_invoice_no").val().trim();
+    const invoiceDate = $("#edit_pur_date_input").val();
+    const dueDate = $("#edit_pur_due_date_input").val() || null;
+    const notes = $("#edit_pur_notes").val().trim();
+
+    if (!supplierId) {
+      notiflix.Report.warning("Supplier Required", "Please select a valid supplier.", "Ok");
+      return;
+    }
+    if (!invoiceNo) {
+      notiflix.Report.warning("Invoice Number Required", "Please enter the invoice number.", "Ok");
+      return;
+    }
+    if (!invoiceDate) {
+      notiflix.Report.warning("Invoice Date Required", "Please select the invoice date.", "Ok");
+      return;
+    }
+
+    const items = [];
+    let hasInvalid = false;
+
+    $("#edit_purchase_items_cards .edit-purchase-item-card").each(function () {
+      const prodId = $(this).data("product-id");
+      const itemId = $(this).data("item-id");
+      const batch = $(this).find(".edit-pur-item-batch").val().trim();
+      const expiry = $(this).find(".edit-pur-item-expiry").val().trim();
+      const qty = Number($(this).find(".edit-pur-item-qty").val());
+      const bonus = Number($(this).find(".edit-pur-item-bonus").val()) || 0;
+      const costCents = moneyCents($(this).find(".edit-pur-item-cost").val());
+      const discInput = $(this).find(".edit-pur-item-discount").val().trim();
+      const discPct = discInput === "" ? 0 : parseFloat(discInput);
+      const purchaseUnit = $(this).find(".edit-pur-item-unit").val() || "base";
+      const unitsPerPack = Number($(this).find(".edit-pur-item-units-per-pack").val()) || 1;
+
+      if (!prodId || !batch || !expiry || !Number.isSafeInteger(qty) || qty <= 0 || !Number.isSafeInteger(bonus) || bonus < 0 || costCents == null || isNaN(discPct) || discPct < 0 || discPct > 100) {
+        hasInvalid = true;
+        return false;
+      }
+
+      const grossCents = qty * costCents;
+      const discCents = Math.round(grossCents * (discPct / 100));
+      const lineTotalCents = Math.max(0, grossCents - discCents);
+
+      const itObj = {
+        product_id: Number(prodId),
+        batch_number: batch,
+        expiry_date: expiry,
+        quantity: qty,
+        bonus_quantity: bonus,
+        unit_cost_cents: costCents,
+        discount_percent: discPct,
+        purchase_unit: purchaseUnit,
+        units_per_pack: unitsPerPack,
+        line_total_cents: lineTotalCents
+      };
+      if (itemId) itObj.id = Number(itemId);
+      items.push(itObj);
+    });
+
+    if (hasInvalid || items.length === 0) {
+      notiflix.Report.warning("Invalid Items", "Please check all medicine lines. Each line must have valid batch, expiry, quantity (>0), and price.", "Ok");
+      return;
+    }
+
+    const totalCents = items.reduce((sum, it) => sum + it.line_total_cents, 0);
+    const paidCents = currentEditingPurchase ? Math.round(Number(currentEditingPurchase.paid) * 100) : 0;
+    if (totalCents < paidCents) {
+      notiflix.Report.failure("Payment Excess", `Revised total (PKR ${centsText(totalCents)}) cannot be less than paid amount (PKR ${centsText(paidCents)}).`, "Ok");
+      return;
+    }
+
+    editPurchaseSubmitting = true;
+    const $saveBtn = $("#btn_save_edit_purchase").prop("disabled", true).html('<i class="fa fa-spinner fa-spin"></i> Saving Changes...');
+
+    const payload = {
+      supplier_id: Number(supplierId),
+      invoice_no: invoiceNo,
+      invoice_date: invoiceDate,
+      due_date: dueDate,
+      notes: notes,
+      updated_at: updatedAt,
+      items: items
+    };
+
+    apiAjax(`purchases/${purId}`, {
+      type: "PUT",
+      data: JSON.stringify(payload)
+    })
+      .done(function () {
+        $("#modal_edit_purchase").modal("hide");
+        notiflix.Notify.success("Purchase invoice updated successfully.");
+        loadPurchases();
+        loadSuppliers();
+        loadDashboard();
+      })
+      .fail(function (xhr) {
+        notiflix.Report.failure("Edit Failed", xhr.responseJSON?.message || xhr.responseJSON?.error || "Failed to update purchase.", "Ok");
+      })
+      .always(function () {
+        editPurchaseSubmitting = false;
+        $saveBtn.prop("disabled", false).html('<i class="fa fa-save"></i> Save Changes');
       });
   });
 
@@ -1494,6 +1997,7 @@ $(document).ready(function () {
               <td>
                 <div class="btn-group btn-group-xs">
                   <button class="btn btn-default btn-xs btn-cust-statement" data-id="${c._id}"><i class="fa fa-file-text-o"></i> Statement</button>
+                  <button class="btn btn-info btn-xs btn-cust-bills" data-id="${c._id}" data-name="${escapeHtml(c.name)}"><i class="fa fa-history"></i> Bills</button>
                   <button class="btn btn-success btn-xs btn-cust-pay" data-id="${c._id}"><i class="fa fa-money"></i> Collect</button>
                 </div>
               </td>
@@ -1508,6 +2012,23 @@ $(document).ready(function () {
   $(document).on("click", ".btn-cust-statement", function () {
     const id = $(this).data("id");
     loadCustomerStatement(id);
+  });
+
+  // Customer Bills History Modal from Khata Table or Statement
+  $(document).on("click", ".btn-cust-bills", function () {
+    const id = $(this).data("id");
+    const name = $(this).data("name");
+    if (typeof window.openCustomerBillsModal === "function") {
+      window.openCustomerBillsModal(id, name);
+    }
+  });
+
+  $(document).on("click", "#btn_stmt_view_bills", function () {
+    const id = $("#cstmt_filter_id").val();
+    const name = $("#cstmt_name").text();
+    if (typeof window.openCustomerBillsModal === "function") {
+      window.openCustomerBillsModal(id, name);
+    }
   });
 
   function loadCustomerStatement(id, start = "", end = "") {
@@ -1640,7 +2161,7 @@ $(document).ready(function () {
   // Open Add Expense Modal
   $(document).on("click", "#btn_add_expense", function () {
     $("#form_add_expense")[0].reset();
-    $("#exp_date_input").val(new Date().toISOString().slice(0, 10));
+    $("#exp_date_input").val(moment().utcOffset("+05:00").format("YYYY-MM-DD"));
     $("#modal_add_expense").modal("show");
   });
 

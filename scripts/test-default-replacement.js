@@ -13,8 +13,8 @@ fs.mkdirSync(dataDir, { recursive: true });
 async function main() {
   const password = await bcrypt.hash('admin', 10);
   const db = require('../api/sqlite').db;
-  db.prepare(`INSERT INTO users(id,username,fullname,password,perm_users,perm_products,perm_transactions,perm_categories,perm_settings)
-    VALUES (1,'admin','Administrator',?,1,1,1,1,1)`).run(password);
+  db.prepare(`INSERT INTO users(id,username,fullname,password,perm_users,perm_products,perm_transactions,perm_categories,perm_settings,is_owner)
+    VALUES (1,'admin','Administrator',?,1,1,1,1,1,1)`).run(password);
   const usersApi = require('../api/users');
   const app = require('express')();
   app.use(require('express').json());

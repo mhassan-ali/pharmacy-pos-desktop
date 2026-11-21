@@ -61,10 +61,10 @@ function seedDemoDatabase(testAppData) {
     const ownerPass = bcrypt.hashSync('AlShifaOwner2026!', 10);
     const staffPass = bcrypt.hashSync('CashierPass123!', 10);
 
-    db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings)
-      VALUES (1,'admin','Hassan Raza (Pharmacist)',?,1,1,1,1,1)`).run(ownerPass);
-    db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings)
-      VALUES (2,'bilal','Bilal Ahmed (Cashier)',?,0,1,0,1,0)`).run(staffPass);
+    db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings,is_owner)
+      VALUES (1,'admin','Hassan Raza (Pharmacist)',?,1,1,1,1,1,1)`).run(ownerPass);
+    db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings,is_owner)
+      VALUES (2,'bilal','Bilal Ahmed (Cashier)',?,0,1,0,1,0,0)`).run(staffPass);
 
     // 2. Settings (Al-Shifa Pharmacy)
     const settings = {

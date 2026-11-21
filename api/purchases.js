@@ -5,6 +5,7 @@ const moment = require('moment');
 const { db, transaction, cents, pkr, audit } = require('./sqlite');
 const { postJournalEntry, recordCashbookEntry } = require('./accounting');
 const { calcCostAllocation, resolveUnitMultiplier } = require('./pack-helpers');
+const { isOwner } = require('./users');
 
 function purchaseId(value) {
   const id = Number(value);
@@ -95,11 +96,11 @@ app.get('/all', (req, res) => {
     }
     if (start) {
       query += ' AND p.invoice_date >= ?';
-      params.push(new Date(start).toISOString().slice(0, 10));
+      params.push(moment(start, ['YYYY-MM-DD', moment.ISO_8601]).utcOffset('+05:00').format('YYYY-MM-DD'));
     }
     if (end) {
       query += ' AND p.invoice_date <= ?';
-      params.push(new Date(end).toISOString().slice(0, 10));
+      params.push(moment(end, ['YYYY-MM-DD', moment.ISO_8601]).utcOffset('+05:00').format('YYYY-MM-DD'));
     }
 
     query += ' ORDER BY p.purchase_date DESC, p.id DESC';
@@ -134,6 +135,8 @@ app.get('/:id', (req, res) => {
       ORDER BY pi.id ASC
     `).all(id);
 
+    const existingBatches = db.prepare('SELECT * FROM inventory_batches WHERE purchase_id = ?').all(id);
+
     purchase.items = items.map(item => {
       const pUnit = item.purchase_unit || 'base';
       const uPerPack = item.units_per_pack != null ? Number(item.units_per_pack) : 1;
@@ -143,8 +146,14 @@ app.get('/:id', (req, res) => {
         ? `${item.quantity} ${pUnit} (${baseQty} base units)`
         : String(item.quantity);
 
+      const batch = existingBatches.find(b => b.product_id === item.product_id && b.batch_number === item.batch_number) || existingBatches.find(b => b.product_id === item.product_id);
+      const touchInfo = batch ? getBatchTouchStatus(batch.id, id) : { touched: false, reasons: [] };
+
       return {
         id: item.id,
+        batch_id: batch ? batch.id : null,
+        is_touched: touchInfo.touched,
+        touch_reasons: touchInfo.reasons,
         product_id: item.product_id,
         barcode: item.barcode,
         product_name: item.product_name,
@@ -172,6 +181,21 @@ app.get('/:id', (req, res) => {
         retail_price: item.retail_price_cents != null ? pkr(item.retail_price_cents) : null
       };
     });
+
+    const lastAudit = db.prepare(`
+      SELECT a.*, u.fullname AS user_name
+      FROM audit_logs a
+      LEFT JOIN users u ON u.id = a.user_id
+      WHERE a.action = 'EDIT_PURCHASE' AND a.entity_id = ?
+      ORDER BY a.id DESC LIMIT 1
+    `).get(String(id));
+    if (lastAudit) {
+      purchase.last_edited = {
+        date: lastAudit.created_at,
+        date_formatted: moment(lastAudit.created_at).utcOffset('+05:00').format('DD-MMM-YYYY hh:mm A'),
+        user: lastAudit.user_name || (lastAudit.user_id ? `User ${lastAudit.user_id}` : 'Admin')
+      };
+    }
 
     res.json(purchase);
   } catch (error) {
@@ -231,7 +255,8 @@ function processItems(rawItems) {
     }
     const baseQuantity = (quantity + bonusQuantity) * unitsPerPack;
 
-    const unitCostCents = cents(item.unit_cost);
+    const rawCost = item.unit_cost != null ? item.unit_cost : (item.cost != null ? item.cost : null);
+    const unitCostCents = rawCost != null ? cents(rawCost) : (item.unit_cost_cents != null ? Number(item.unit_cost_cents) : 0);
     let discountPercent = 0;
     if (item.discount_percent !== undefined && item.discount_percent !== null && String(item.discount_percent).trim() !== '') {
       discountPercent = Number(item.discount_percent);
@@ -315,7 +340,7 @@ app.post('/', (req, res) => {
     const purchaseDate = new Date().toISOString();
     const dueDate = body.due_date ? isoDate(body.due_date, 'Due date') : null;
     const notes = validator.escape(String(body.notes || '')).trim();
-    const isReceiveNow = body.status === 'received';
+    const isReceiveNow = body.status === 'received' || body.receiving_mode === 'received';
     const userId = req.authUser ? req.authUser._id : null;
 
     const { items, totalCents } = processItems(body.items);
@@ -466,6 +491,524 @@ app.post('/:id/receive', (req, res) => {
  * Internal helper to atomically update inventory batches, overall stock, and accounting entries.
  * Must be called inside transaction().
  */
+function getBatchTouchStatus(batchId, purchaseId) {
+  if (!batchId) return { touched: false, reasons: [] };
+
+  const batch = db.prepare('SELECT * FROM inventory_batches WHERE id = ?').get(batchId);
+  if (!batch) return { touched: false, reasons: [] };
+
+  const reasons = [];
+
+  // 1. costed_units > 0
+  if (Number(batch.costed_units || 0) > 0) {
+    reasons.push(`${batch.costed_units} base units have already been sold/costed`);
+  }
+
+  // 2. quantity_available != initial_quantity
+  if (Number(batch.quantity_available) !== Number(batch.initial_quantity)) {
+    reasons.push(`available quantity (${batch.quantity_available}) differs from initial (${batch.initial_quantity})`);
+  }
+
+  // 3. sale_batch_cogs references batch
+  const cogs = db.prepare('SELECT COALESCE(SUM(quantity), 0) AS sold_qty FROM sale_batch_cogs WHERE batch_id = ?').get(batchId);
+  if (cogs && cogs.sold_qty > 0) {
+    if (!reasons.some(r => r.includes('sold'))) {
+      reasons.push(`${cogs.sold_qty} units recorded in sales COGS`);
+    }
+  }
+
+  // 4. purchase_returns references batch
+  const pret = db.prepare('SELECT COALESCE(SUM(quantity), 0) AS ret_qty FROM purchase_returns WHERE batch_id = ?').get(batchId);
+  if (pret && pret.ret_qty > 0) {
+    reasons.push(`${pret.ret_qty} units returned to supplier`);
+  }
+
+  // 5. stock_movements other than initial receipt
+  const refPrefix = `PUR-${purchaseId}`;
+  const movements = db.prepare(`
+    SELECT movement_type, quantity
+    FROM stock_movements
+    WHERE batch_id = ? AND NOT (movement_type = 'PURCHASE_RECEIPT' AND reference_id = ?)
+  `).all(batchId, refPrefix);
+  if (movements.length > 0) {
+    const moveTypes = [...new Set(movements.map(m => m.movement_type))].join(', ');
+    reasons.push(`stock adjustments/movements recorded (${moveTypes})`);
+  }
+
+  // 6. sales_returns restocked into batch
+  const sret = db.prepare('SELECT COUNT(*) AS count FROM sales_returns WHERE batch_id = ? AND return_to_stock = 1').get(batchId);
+  if (sret && sret.count > 0) {
+    reasons.push(`customer return restocked into batch`);
+  }
+
+  return {
+    touched: reasons.length > 0,
+    reasons,
+    batch
+  };
+}
+
+// PUT edit existing purchase (Owner Only)
+app.put('/:id', (req, res) => {
+  try {
+    // P1: Only store owner may edit purchases
+    if (!req.authUser || !isOwner(req.authUser)) {
+      return res.status(403).json({ error: 'Permission denied', message: 'Only the store owner can edit purchases.' });
+    }
+
+    const id = purchaseId(req.params.id);
+    const purchase = db.prepare('SELECT * FROM purchases WHERE id = ?').get(id);
+    if (!purchase) return res.status(404).json({ error: 'Purchase invoice not found.' });
+
+    if (purchase.purchase_status === 'cancelled') {
+      return res.status(400).json({ error: 'Cancelled purchases cannot be edited.' });
+    }
+
+    // P5: Concurrency / optimistic locking check
+    if (req.body.updated_at && purchase.updated_at !== req.body.updated_at) {
+      return res.status(409).json({ error: 'Concurrent edit detected', message: 'This purchase was modified by another process. Please reload and try again.' });
+    }
+
+    const body = req.body;
+    const newSupplierId = supplierId(body.supplier_id);
+    const supplier = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(newSupplierId);
+    if (!supplier) return res.status(404).json({ error: 'Supplier not found.' });
+
+    const invoiceNo = validator.escape(String(body.invoice_no || purchase.invoice_no)).trim();
+    if (!invoiceNo) return res.status(400).json({ error: 'Supplier invoice number is required.' });
+
+    // Check duplicate invoice for this supplier (excluding this purchase)
+    const duplicate = db.prepare('SELECT id FROM purchases WHERE supplier_id = ? AND LOWER(invoice_no) = LOWER(?) AND id != ?').get(newSupplierId, invoiceNo, id);
+    if (duplicate) {
+      return res.status(409).json({ error: 'Duplicate invoice', message: `Invoice ${invoiceNo} already exists for this supplier.` });
+    }
+
+    const invoiceDate = isoDate(body.invoice_date || purchase.invoice_date, 'Invoice date');
+    const dueDate = body.due_date ? isoDate(body.due_date, 'Due date') : null;
+    const notes = validator.escape(String(body.notes != null ? body.notes : purchase.notes || '')).trim();
+    const userId = req.authUser ? (req.authUser._id || req.authUser.id) : 1;
+
+    // Process new items
+    const { items: newItems, totalCents: newTotalCents } = processItems(body.items);
+
+    // P4: Payment excess rule
+    const paidCents = Number(purchase.paid_cents || 0);
+    if (newTotalCents < paidCents) {
+      return res.status(409).json({
+        error: 'Payment excess',
+        message: `Revised purchase total (${pkr(newTotalCents)}) cannot be less than the amount already paid towards this invoice (${pkr(paidCents)}). To lower the bill, please refund the supplier payment first or adjust the line quantities/costs.`
+      });
+    }
+
+    const existingItems = db.prepare('SELECT * FROM purchase_items WHERE purchase_id = ?').all(id);
+    const existingBatches = db.prepare('SELECT * FROM inventory_batches WHERE purchase_id = ?').all(id);
+
+    // Helper to find existing batch for an existing item
+    const findBatchForItem = (it) => {
+      return existingBatches.find(b => b.product_id === it.product_id && b.batch_number === it.batch_number && b.expiry_date === it.expiry_date) ||
+             existingBatches.find(b => b.product_id === it.product_id && b.batch_number === it.batch_number) ||
+             existingBatches.find(b => b.product_id === it.product_id);
+    };
+
+    // P3: Supplier change and stock posting mode edit gate
+    const isSupplierChanging = newSupplierId !== purchase.supplier_id;
+    const newStatus = body.status || purchase.purchase_status;
+    const isStatusChanging = newStatus !== purchase.purchase_status;
+    if (purchase.purchase_status === 'received' && (isSupplierChanging || isStatusChanging)) {
+      const hasPaymentAlloc = purchase.paid_cents > 0 || Boolean(db.prepare("SELECT 1 FROM payment_allocations WHERE invoice_type = 'purchase' AND invoice_id = ? LIMIT 1").get(String(id)));
+      const anyTouched = existingBatches.some(b => getBatchTouchStatus(b.id, id).touched);
+      if (hasPaymentAlloc || anyTouched) {
+        return res.status(409).json({
+          error: 'Cannot change supplier or receiving status',
+          message: 'Supplier and status cannot be changed because stock has already been consumed or payments have been allocated to this purchase.'
+        });
+      }
+    }
+
+    // P3: Dangerous-edit gate for touched batches
+    if (purchase.purchase_status === 'received') {
+      // 1. Check each existing item
+      for (const oldItem of existingItems) {
+        const batch = findBatchForItem(oldItem);
+        const touchInfo = batch ? getBatchTouchStatus(batch.id, id) : { touched: false, reasons: [] };
+
+        // Check if oldItem is present in newItems (by line id, or by product & batch, or single-line match)
+        const matchingNewItem = newItems.find((ni, idx) => {
+          const bi = body.items && body.items[idx];
+          return (bi && bi.id && Number(bi.id) === oldItem.id) ||
+                 (ni.product_id === oldItem.product_id && ni.batch_number === oldItem.batch_number) ||
+                 (existingItems.length === 1 && newItems.length === 1 && ni.product_id === oldItem.product_id);
+        });
+
+        if (!matchingNewItem) {
+          // Line was deleted/omitted
+          if (touchInfo.touched) {
+            return res.status(409).json({
+              error: 'Cannot delete touched line',
+              message: `Cannot delete line for ${oldItem.product_name} (Batch ${oldItem.batch_number}) because stock has already been consumed or returned (${touchInfo.reasons.join(', ')}). Please process a Purchase Return instead.`
+            });
+          }
+        } else if (touchInfo.touched) {
+          // Line is retained, but its batch is touched: verify no dangerous field changed
+          const isDangerous = (
+            matchingNewItem.quantity !== oldItem.quantity ||
+            (matchingNewItem.bonus_quantity || 0) !== (oldItem.bonus_quantity || 0) ||
+            matchingNewItem.units_per_pack !== oldItem.units_per_pack ||
+            matchingNewItem.unit_cost_cents !== oldItem.unit_cost_cents ||
+            Math.abs((matchingNewItem.discount_percent || 0) - (oldItem.discount_percent || 0)) > 0.001 ||
+            matchingNewItem.product_id !== oldItem.product_id
+          );
+          if (isDangerous) {
+            return res.status(409).json({
+              error: 'Cannot modify touched batch',
+              message: `Cannot modify quantity, cost or medicine for ${oldItem.product_name} (Batch ${oldItem.batch_number}): ${touchInfo.reasons.join(', ')}. Safe fields (batch number, expiry, invoice number, notes, due date) can be updated, or process a Purchase Return and enter a new purchase.`
+            });
+          }
+        }
+      }
+    }
+
+    // Prepare audit changes tracking
+    const auditDetails = {
+      purchase_id: id,
+      invoice_no: invoiceNo,
+      header_changes: {},
+      line_changes: [],
+      old_total_cents: purchase.total_cents,
+      new_total_cents: newTotalCents,
+      total_money_delta_cents: newTotalCents - Number(purchase.total_cents),
+      total_stock_delta: 0
+    };
+
+    if (purchase.invoice_no !== invoiceNo) auditDetails.header_changes.invoice_no = { old: purchase.invoice_no, new: invoiceNo };
+    if (purchase.supplier_id !== newSupplierId) auditDetails.header_changes.supplier_id = { old: purchase.supplier_id, new: newSupplierId };
+    if (purchase.invoice_date !== invoiceDate) auditDetails.header_changes.invoice_date = { old: purchase.invoice_date, new: invoiceDate };
+    if (purchase.due_date !== dueDate) auditDetails.header_changes.due_date = { old: purchase.due_date, new: dueDate };
+    if (purchase.notes !== notes) auditDetails.header_changes.notes = { old: purchase.notes, new: notes };
+
+    // ATOMIC TRANSACTION EXECUTION
+    transaction(() => {
+      let totalStockDelta = 0;
+      const todayIso = new Date().toISOString();
+
+      if (purchase.purchase_status === 'received') {
+        const oldTotalCents = Number(purchase.total_cents);
+
+        const isFinancialOrStockChange = (
+          newTotalCents !== oldTotalCents ||
+          newSupplierId !== purchase.supplier_id ||
+          newItems.length !== existingItems.length ||
+          newItems.some((ni, idx) => {
+            const oi = existingItems[idx];
+            if (!oi) return true;
+            if (ni.product_id !== oi.product_id) return true;
+            if (ni.line_total_cents !== Number(oi.line_total_cents)) return true;
+            const newBase = ni.base_quantity != null ? Number(ni.base_quantity) : ((ni.quantity + (ni.bonus_quantity || 0)) * (ni.units_per_pack || 1));
+            const oldBase = oi.base_quantity != null ? Number(oi.base_quantity) : ((oi.quantity + (oi.bonus_quantity || 0)) * (oi.units_per_pack || 1));
+            return newBase !== oldBase;
+          })
+        );
+
+        if (isFinancialOrStockChange) {
+          // P4: Reverse old journal entry and post new journal entry dated TODAY
+          // Reversal of old effect
+          postJournalEntry({
+            entryDate: todayIso,
+            referenceType: 'PURCHASE_EDIT_REV',
+            referenceId: `PUR-${id}`,
+            description: `Reversal of Inv #${purchase.invoice_no} (Edit Purchase #${id})`,
+            userId,
+            lines: [
+              {
+                accountId: 2010, // Accounts Payable
+                debitCents: oldTotalCents,
+                creditCents: 0,
+                partyType: 'supplier',
+                partyId: purchase.supplier_id,
+                lineDescription: `Reversal AP for Inv #${purchase.invoice_no}`
+              },
+              {
+                accountId: 1200, // Merchandise Inventory
+                debitCents: 0,
+                creditCents: oldTotalCents,
+                lineDescription: `Reversal inventory receipt for Inv #${purchase.invoice_no}`
+              }
+            ]
+          });
+
+          // New effect
+          postJournalEntry({
+            entryDate: todayIso,
+            referenceType: 'PURCHASE_EDIT',
+            referenceId: `PUR-${id}`,
+            description: `Revised purchase Inv #${invoiceNo} (Edit Purchase #${id})`,
+            userId,
+            lines: [
+              {
+                accountId: 1200, // Merchandise Inventory
+                debitCents: newTotalCents,
+                creditCents: 0,
+                lineDescription: `Revised inventory receipt Inv #${invoiceNo}`
+              },
+              {
+                accountId: 2010, // Accounts Payable
+                debitCents: 0,
+                creditCents: newTotalCents,
+                partyType: 'supplier',
+                partyId: newSupplierId,
+                lineDescription: `Revised AP for Inv #${invoiceNo}`
+              }
+            ]
+          });
+        }
+
+        // Track handled items
+        const handledOldItemIds = new Set();
+
+        for (let idx = 0; idx < newItems.length; idx++) {
+          const newItem = newItems[idx];
+          const bi = body.items && body.items[idx];
+
+          // Find matching old item
+          const matchingOldItem = existingItems.find(oi =>
+            !handledOldItemIds.has(oi.id) &&
+            ((bi && bi.id && Number(bi.id) === oi.id) ||
+             (oi.product_id === newItem.product_id && oi.batch_number === newItem.batch_number) ||
+             (existingItems.length === 1 && newItems.length === 1 && oi.product_id === newItem.product_id))
+          );
+
+          if (matchingOldItem) {
+            handledOldItemIds.add(matchingOldItem.id);
+            const batch = findBatchForItem(matchingOldItem);
+            const touchInfo = batch ? getBatchTouchStatus(batch.id, id) : { touched: false, reasons: [] };
+
+            const oldBaseQty = matchingOldItem.base_quantity != null ? Number(matchingOldItem.base_quantity) : ((matchingOldItem.quantity + (matchingOldItem.bonus_quantity || 0)) * (matchingOldItem.units_per_pack || 1));
+            const newBaseQty = newItem.base_quantity != null ? Number(newItem.base_quantity) : ((newItem.quantity + (newItem.bonus_quantity || 0)) * (newItem.units_per_pack || 1));
+            const lineStockDelta = newBaseQty - oldBaseQty;
+            totalStockDelta += lineStockDelta;
+
+            const lineDiff = {
+              item_id: matchingOldItem.id,
+              product_name: newItem.product_name,
+              stock_delta: lineStockDelta,
+              money_delta_cents: newItem.line_total_cents - Number(matchingOldItem.line_total_cents)
+            };
+            if (matchingOldItem.batch_number !== newItem.batch_number) lineDiff.batch_number = { old: matchingOldItem.batch_number, new: newItem.batch_number };
+            if (matchingOldItem.expiry_date !== newItem.expiry_date) lineDiff.expiry_date = { old: matchingOldItem.expiry_date, new: newItem.expiry_date };
+            if (matchingOldItem.quantity !== newItem.quantity) lineDiff.quantity = { old: matchingOldItem.quantity, new: newItem.quantity };
+            if (matchingOldItem.unit_cost_cents !== newItem.unit_cost_cents) lineDiff.unit_cost_cents = { old: matchingOldItem.unit_cost_cents, new: newItem.unit_cost_cents };
+            if (matchingOldItem.discount_percent !== newItem.discount_percent) lineDiff.discount_percent = { old: matchingOldItem.discount_percent, new: newItem.discount_percent };
+            auditDetails.line_changes.push(lineDiff);
+
+            if (touchInfo.touched) {
+              // Only safe fields updated in batch & item
+              db.prepare('UPDATE inventory_batches SET batch_number = ?, expiry_date = ? WHERE id = ?')
+                .run(newItem.batch_number, newItem.expiry_date, batch.id);
+              db.prepare('UPDATE purchase_items SET batch_number = ?, expiry_date = ? WHERE id = ?')
+                .run(newItem.batch_number, newItem.expiry_date, matchingOldItem.id);
+            } else {
+              // Untouched batch: in-place update of all fields
+              const effectiveCostCents = newBaseQty > 0 ? Math.round(newItem.line_total_cents / newBaseQty) : newItem.unit_cost_cents;
+
+              if (batch) {
+                db.prepare(`
+                  UPDATE inventory_batches
+                  SET batch_number = ?, expiry_date = ?, initial_quantity = ?, quantity_available = ?,
+                      unit_cost_cents = ?, total_cost_cents = ?, cumulative_cost_cents = 0, costed_units = 0,
+                      product_id = ?
+                  WHERE id = ?
+                `).run(
+                  newItem.batch_number, newItem.expiry_date, newBaseQty, newBaseQty,
+                  effectiveCostCents, newItem.line_total_cents, newItem.product_id, batch.id
+                );
+              }
+
+              // Update inventory quantity by lineStockDelta
+              if (lineStockDelta !== 0) {
+                db.prepare('UPDATE inventory SET quantity = quantity + ? WHERE product_id = ?').run(lineStockDelta, newItem.product_id);
+                const curStock = db.prepare('SELECT quantity FROM inventory WHERE product_id = ?').get(newItem.product_id).quantity;
+                db.prepare(`
+                  INSERT INTO stock_movements(product_id, batch_id, movement_type, quantity, balance_after, reference_id, user_id, notes)
+                  VALUES (?, ?, 'ADJUSTMENT', ?, ?, ?, ?, ?)
+                `).run(newItem.product_id, batch ? batch.id : null, lineStockDelta, curStock, `PUR-${id}`, userId, `Purchase edit quantity adjustment`);
+              }
+
+              // Update purchase_items in place
+              db.prepare(`
+                UPDATE purchase_items
+                SET product_id = ?, product_name = ?, manufacturer = ?, strength = ?, dosage_form = ?,
+                    batch_number = ?, expiry_date = ?, quantity = ?, purchase_unit = ?, units_per_pack = ?,
+                    bonus_quantity = ?, unit_cost_cents = ?, discount_cents = ?, discount_percent = ?,
+                    tax_cents = ?, line_total_cents = ?, retail_price_cents = ?, base_quantity = ?,
+                    total_cost_cents = ?
+                WHERE id = ?
+              `).run(
+                newItem.product_id, newItem.product_name, newItem.manufacturer, newItem.strength, newItem.dosage_form,
+                newItem.batch_number, newItem.expiry_date, newItem.quantity, newItem.purchase_unit, newItem.units_per_pack,
+                newItem.bonus_quantity, newItem.unit_cost_cents, newItem.discount_cents, newItem.discount_percent,
+                newItem.tax_cents, newItem.line_total_cents, newItem.retail_price_cents, newBaseQty,
+                newItem.line_total_cents, matchingOldItem.id
+              );
+            }
+          } else {
+            // Newly added line in received purchase
+            const unitsPerPack = Number(newItem.units_per_pack || 1);
+            const totalPacks = newItem.quantity + (newItem.bonus_quantity || 0);
+            const totalBaseQty = newItem.base_quantity != null ? Number(newItem.base_quantity) : (totalPacks * unitsPerPack);
+            const lineTotalCents = Number(newItem.line_total_cents != null ? newItem.line_total_cents : newItem.total_cost_cents || 0);
+            const effectiveCostCents = totalBaseQty > 0 ? Math.round(lineTotalCents / totalBaseQty) : (newItem.unit_cost_cents || 0);
+
+            totalStockDelta += totalBaseQty;
+
+            // Insert new batch
+            const batchRes = db.prepare(`
+              INSERT INTO inventory_batches(
+                product_id, supplier_id, purchase_id, batch_number, expiry_date,
+                initial_quantity, quantity_available, unit_cost_cents, total_cost_cents,
+                cumulative_cost_cents, costed_units, cost_known, received_date
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1, ?)
+            `).run(
+              newItem.product_id, newSupplierId, id, newItem.batch_number, newItem.expiry_date,
+              totalBaseQty, totalBaseQty, effectiveCostCents, lineTotalCents, todayIso
+            );
+            const newBatchId = Number(batchRes.lastInsertRowid);
+
+            // Update inventory
+            db.prepare('UPDATE inventory SET quantity = quantity + ? WHERE product_id = ?').run(totalBaseQty, newItem.product_id);
+            const curStock = db.prepare('SELECT quantity FROM inventory WHERE product_id = ?').get(newItem.product_id).quantity;
+
+            // Record stock movement
+            db.prepare(`
+              INSERT INTO stock_movements(product_id, batch_id, movement_type, quantity, balance_after, reference_id, user_id, notes)
+              VALUES (?, ?, 'PURCHASE_RECEIPT', ?, ?, ?, ?, ?)
+            `).run(newItem.product_id, newBatchId, totalBaseQty, curStock, `PUR-${id}`, userId, `Added line on purchase edit Inv #${invoiceNo}`);
+
+            // Insert new purchase_item
+            db.prepare(`
+              INSERT INTO purchase_items(
+                purchase_id, product_id, product_name, manufacturer, strength, dosage_form,
+                batch_number, expiry_date, quantity, purchase_unit, units_per_pack, bonus_quantity,
+                unit_cost_cents, discount_cents, discount_percent, tax_cents, line_total_cents, retail_price_cents,
+                base_quantity, total_cost_cents
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(
+              id, newItem.product_id, newItem.product_name, newItem.manufacturer, newItem.strength, newItem.dosage_form,
+              newItem.batch_number, newItem.expiry_date, newItem.quantity, newItem.purchase_unit, newItem.units_per_pack, newItem.bonus_quantity,
+              newItem.unit_cost_cents, newItem.discount_cents, newItem.discount_percent || 0, newItem.tax_cents, newItem.line_total_cents, newItem.retail_price_cents,
+              totalBaseQty, lineTotalCents
+            );
+
+            auditDetails.line_changes.push({
+              action: 'ADD_LINE',
+              product_name: newItem.product_name,
+              stock_delta: totalBaseQty,
+              money_delta_cents: lineTotalCents
+            });
+          }
+        }
+
+        // Handle deleted lines (untouched only)
+        for (const oldItem of existingItems) {
+          if (!handledOldItemIds.has(oldItem.id)) {
+            const batch = findBatchForItem(oldItem);
+            const oldBaseQty = oldItem.base_quantity != null ? Number(oldItem.base_quantity) : ((oldItem.quantity + (oldItem.bonus_quantity || 0)) * (oldItem.units_per_pack || 1));
+            totalStockDelta -= oldBaseQty;
+
+            if (batch) {
+              db.prepare('DELETE FROM inventory_batches WHERE id = ?').run(batch.id);
+            }
+            db.prepare('UPDATE inventory SET quantity = MAX(0, quantity - ?) WHERE product_id = ?').run(oldBaseQty, oldItem.product_id);
+            const curStock = db.prepare('SELECT quantity FROM inventory WHERE product_id = ?').get(oldItem.product_id).quantity;
+
+            db.prepare(`
+              INSERT INTO stock_movements(product_id, batch_id, movement_type, quantity, balance_after, reference_id, user_id, notes)
+              VALUES (?, ?, 'ADJUSTMENT', ?, ?, ?, ?, ?)
+            `).run(oldItem.product_id, batch ? batch.id : null, -oldBaseQty, curStock, `PUR-${id}`, userId, `Removed line on purchase edit`);
+
+            db.prepare('DELETE FROM purchase_items WHERE id = ?').run(oldItem.id);
+
+            auditDetails.line_changes.push({
+              action: 'REMOVE_LINE',
+              product_name: oldItem.product_name,
+              stock_delta: -oldBaseQty,
+              money_delta_cents: -Number(oldItem.line_total_cents)
+            });
+          }
+        }
+      } else {
+        // DRAFT PURCHASE: update lines in place with no stock or ledger effects
+        const handledOldItemIds = new Set();
+        for (const newItem of newItems) {
+          const matchingOldItem = existingItems.find(oi => !handledOldItemIds.has(oi.id) && oi.product_id === newItem.product_id && oi.batch_number === newItem.batch_number) ||
+                                  existingItems.find(oi => !handledOldItemIds.has(oi.id) && oi.product_id === newItem.product_id);
+          const totalPacks = newItem.quantity + (newItem.bonus_quantity || 0);
+          const totalBaseQty = newItem.base_quantity != null ? Number(newItem.base_quantity) : (totalPacks * (newItem.units_per_pack || 1));
+
+          if (matchingOldItem) {
+            handledOldItemIds.add(matchingOldItem.id);
+            db.prepare(`
+              UPDATE purchase_items
+              SET product_id = ?, product_name = ?, manufacturer = ?, strength = ?, dosage_form = ?,
+                  batch_number = ?, expiry_date = ?, quantity = ?, purchase_unit = ?, units_per_pack = ?,
+                  bonus_quantity = ?, unit_cost_cents = ?, discount_cents = ?, discount_percent = ?,
+                  tax_cents = ?, line_total_cents = ?, retail_price_cents = ?, base_quantity = ?,
+                  total_cost_cents = ?
+              WHERE id = ?
+            `).run(
+              newItem.product_id, newItem.product_name, newItem.manufacturer, newItem.strength, newItem.dosage_form,
+              newItem.batch_number, newItem.expiry_date, newItem.quantity, newItem.purchase_unit, newItem.units_per_pack,
+              newItem.bonus_quantity, newItem.unit_cost_cents, newItem.discount_cents, newItem.discount_percent,
+              newItem.tax_cents, newItem.line_total_cents, newItem.retail_price_cents, totalBaseQty,
+              newItem.line_total_cents, matchingOldItem.id
+            );
+          } else {
+            db.prepare(`
+              INSERT INTO purchase_items(
+                purchase_id, product_id, product_name, manufacturer, strength, dosage_form,
+                batch_number, expiry_date, quantity, purchase_unit, units_per_pack, bonus_quantity,
+                unit_cost_cents, discount_cents, discount_percent, tax_cents, line_total_cents, retail_price_cents,
+                base_quantity, total_cost_cents
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(
+              id, newItem.product_id, newItem.product_name, newItem.manufacturer, newItem.strength, newItem.dosage_form,
+              newItem.batch_number, newItem.expiry_date, newItem.quantity, newItem.purchase_unit, newItem.units_per_pack, newItem.bonus_quantity,
+              newItem.unit_cost_cents, newItem.discount_cents, newItem.discount_percent || 0, newItem.tax_cents, newItem.line_total_cents, newItem.retail_price_cents,
+              totalBaseQty, newItem.line_total_cents
+            );
+          }
+        }
+        for (const oldItem of existingItems) {
+          if (!handledOldItemIds.has(oldItem.id)) {
+            db.prepare('DELETE FROM purchase_items WHERE id = ?').run(oldItem.id);
+          }
+        }
+      }
+
+      auditDetails.total_stock_delta = totalStockDelta;
+
+      // Update purchase header
+      let newPaymentStatus = 'unpaid';
+      if (paidCents >= newTotalCents) newPaymentStatus = 'paid';
+      else if (paidCents > 0) newPaymentStatus = 'partially_paid';
+
+      db.prepare(`
+        UPDATE purchases
+        SET supplier_id = ?, invoice_no = ?, invoice_date = ?, due_date = ?,
+            total_cents = ?, payment_status = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(newSupplierId, invoiceNo, invoiceDate, dueDate, newTotalCents, newPaymentStatus, notes, id);
+
+      // P6: Audit log entry
+      audit(userId, 'EDIT_PURCHASE', 'purchase', id, auditDetails);
+    });
+
+    res.json({ message: 'Purchase updated successfully.' });
+  } catch (error) {
+    console.error('Error updating purchase:', error);
+    res.status(error.message && error.message.includes('Duplicate') ? 409 : 400).json({ error: error.message });
+  }
+});
+
 function receivePurchaseStockAndPost({ purchaseId, supplierId, supplierName, invoiceNo, invoiceDate, items, totalCents, initialPaidAmount, paymentMethod, userId }) {
   const receivingDate = new Date().toISOString();
 

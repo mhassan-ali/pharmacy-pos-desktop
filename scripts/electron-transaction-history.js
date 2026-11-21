@@ -15,8 +15,8 @@ process.env.APPNAME = 'PharmaSpot';
 const { db } = require('../api/sqlite');
 if (db.prepare('SELECT COUNT(*) AS count FROM users').get().count === 0) {
   const password = require('bcrypt').hashSync('isolated-ui-password-123', 10);
-  db.prepare(`INSERT INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings)
-    VALUES (1,'ui-owner','UI Test Owner',?,1,1,1,1,1)`).run(password);
+  db.prepare(`INSERT INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings,is_owner)
+    VALUES (1,'ui-owner','UI Test Owner',?,1,1,1,1,1,1)`).run(password);
 }
 if (db.prepare('SELECT COUNT(*) AS count FROM products').get().count === 0) {
   db.prepare(`INSERT INTO products(id,barcode,name,price_cents,expiration_date,category,supplier,stock_tracked,min_stock,img)

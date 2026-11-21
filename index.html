@@ -236,6 +236,7 @@
                                             <span class="input-group-btn">
                                                 <button id="newCustomerModal" data-toggle="modal" data-target="#newCustomer" class="btn btn-success" title="New Customer"><i class="fa fa-plus"></i></button>
                                                 <button id="editCustomerModal" class="btn btn-warning" title="Edit Customer"><i class="fa fa-pencil"></i></button>
+                                                <button id="viewCustomerBillsBtn" type="button" class="btn btn-info" title="Customer Bills History"><i class="fa fa-history"></i></button>
                                             </span>
                                         </div>
                                         <div id="customer_khata_badge" style="display:none;"></div>
@@ -805,7 +806,7 @@
                                                 <button data-val="0" data-isdue="false" class="btn btn-success btn-lg btn-block keypad-btn">0</button>
                                             </div>
                                             <div class="col-md-3">
-                                                <button data-val="." data-isdue="false" class="btn btn-warning btn-lg btn-block">.</button>
+                                                <button data-val="." data-isdue="false" id="keypad_dot_btn" class="btn btn-warning btn-lg btn-block keypad-btn">.</button>
                                             </div>
                                             <div class="col-md-3"></div>
                                         </div>
@@ -1291,38 +1292,77 @@
                 </div>
             </div>
         </div>
-        <div id="holdOrdersModal" class="modal fade bs-example-modal-lg" tabindex="-1" role="dialog" aria-labelledby="myLargeModalLabel" aria-hidden="true">
-            <div class="modal-dialog modal-lg">
+        <div id="holdOrdersModal" class="modal fade bs-example-modal-lg modal-enterprise" tabindex="-1" role="dialog" aria-labelledby="holdOrdersModalLabel" aria-hidden="true">
+            <div class="modal-dialog modal-lg" style="width: 90%; max-width: 1000px;">
                 <div class="modal-content">
                     <div class="modal-header">
                         <button type="button" class="close" data-dismiss="modal" aria-hidden="true">×</button>
-                        <h4 class="modal-title" id="myLargeModalLabel">Open Orders</h4>
+                        <h4 class="modal-title" id="holdOrdersModalLabel"><i class="fa fa-shopping-basket"></i> Open Tabs / Held Orders</h4>
                     </div>
                     <div class="modal-body">
-                        <input type="text" id="holdOrderInput" placeholder="Search order by reference" class="holdOrderInput form-control">
+                        <div class="row m-b-10" style="display:flex; gap:10px; align-items:center;">
+                            <div class="col-md-8">
+                                <input type="text" id="holdOrderInput" placeholder="Search open tabs by reference, customer or order ID..." class="holdOrderInput form-control input-sm">
+                            </div>
+                            <div class="col-md-4 text-right">
+                                <button type="button" class="btn btn-sm btn-default" id="btn_refresh_hold_orders"><i class="fa fa-refresh"></i> Refresh</button>
+                            </div>
+                        </div>
                         <div class="holdOrderKeyboard"></div>
-                        <br>
-                        <div class="row" id="renderHoldOrders">
-                            <p>Please wait <span class="dot"></span> </p>
+                        <div class="row" id="renderHoldOrders" style="max-height: 460px; overflow-y: auto; padding: 10px 5px;">
+                            <p class="text-center text-muted">Loading open tabs...</p>
                         </div>
                     </div>
                 </div>
             </div>
         </div>
-        <div id="customerModal" class="modal fade bs-example-modal-lg" tabindex="-1" role="dialog" aria-labelledby="myLargeModalLabel" aria-hidden="true">
-            <div class="modal-dialog modal-lg">
+        <div id="customerModal" class="modal fade bs-example-modal-lg modal-enterprise" tabindex="-1" role="dialog" aria-labelledby="ordersModalLabel" aria-hidden="true">
+            <div class="modal-dialog modal-lg" style="width: 90%; max-width: 1050px;">
                 <div class="modal-content">
                     <div class="modal-header">
                         <button type="button" class="close" data-dismiss="modal" aria-hidden="true">×</button>
-                        <h4 class="modal-title" id="myLargeModalLabel">Customer Orders</h4>
+                        <h4 class="modal-title" id="ordersModalLabel"><i class="fa fa-shopping-cart"></i> Orders &amp; Bills</h4>
                     </div>
                     <div class="modal-body">
-                        <input type="text" id="holdCustomerOrderInput" placeholder="Search order by customer name" class="holdCustomerOrderInput form-control">
-                        <div class="customerOrderKeyboard"></div>
-                        <br>
-                        <div class="row" id="renderCustomerOrders">
-                            <p>please wait <span class="dot"></span> </p>
+                        <div class="toolbar-flex" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; background: var(--bg-surface-2, #f8fafc); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-color, #e2e8f0);">
+                            <div class="btn-group btn-group-sm" id="pos_orders_filter_presets">
+                                <button type="button" class="btn btn-default active" data-range="today">Today</button>
+                                <button type="button" class="btn btn-default" data-range="this_week">This Week</button>
+                                <button type="button" class="btn btn-default" data-range="this_month">This Month</button>
+                                <button type="button" class="btn btn-default" data-range="all">All</button>
+                            </div>
+                            <div style="flex: 1; min-width: 200px;">
+                                <input type="text" id="holdCustomerOrderInput" placeholder="Search by reference, order ID, customer or cashier..." class="form-control input-sm">
+                            </div>
+                            <div>
+                                <button type="button" class="btn btn-sm btn-default" id="btn_refresh_pos_orders"><i class="fa fa-refresh"></i> Refresh</button>
+                            </div>
                         </div>
+                        <div class="table-responsive" style="max-height: 440px; overflow-y: auto;">
+                            <table class="enterprise-table" id="pos_orders_table">
+                                <thead>
+                                    <tr>
+                                        <th>Date &amp; Time</th>
+                                        <th>Bill / Order Ref</th>
+                                        <th>Customer</th>
+                                        <th class="text-right">Items</th>
+                                        <th class="text-right">Total</th>
+                                        <th class="text-right">Paid</th>
+                                        <th class="text-right">Due</th>
+                                        <th>Payment</th>
+                                        <th>Cashier</th>
+                                        <th class="text-center">Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="renderCustomerOrders">
+                                    <tr><td colspan="10" class="text-center text-muted">Loading orders...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center;">
+                        <div id="pos_orders_count_info" class="text-muted" style="font-size: 12px;"></div>
+                        <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
                     </div>
                 </div>
             </div>
@@ -1799,7 +1839,6 @@
                             <h4 class="modal-title"><i class="fa fa-medkit"></i> Add New Medicine</h4>
                         </div>
                         <div class="modal-body">
-                            <input type="hidden" id="quick_med_cost_price" value="">
                             <div class="form-group">
                                 <label for="quick_med_name">Medicine Name <span class="text-danger">*</span></label>
                                 <input type="text" id="quick_med_name" class="form-control input-lg" required placeholder="e.g. Panadol 500mg" />
@@ -1963,6 +2002,7 @@
                         <h4 class="modal-title">Purchase Details: <span id="vpur_invoice_no"></span></h4>
                     </div>
                     <div class="modal-body">
+                        <div id="vpur_edited_badge" class="alert alert-info" style="display:none; font-size:12px; padding:6px 10px; margin-bottom:12px;"></div>
                         <div class="row m-b-15">
                             <div class="col-md-4">
                                 <p>Supplier: <strong id="vpur_supplier"></strong></p>
@@ -1996,6 +2036,100 @@
                     <div class="modal-footer">
                         <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- MODAL: EDIT PURCHASE (OWNER ONLY) -->
+        <div id="modal_edit_purchase" class="modal fade modal-enterprise" tabindex="-1" role="dialog" aria-hidden="true">
+            <div class="modal-dialog modal-lg purchase-modal-dialog">
+                <div class="modal-content">
+                    <form id="form_edit_purchase">
+                        <input type="hidden" id="edit_pur_id" />
+                        <input type="hidden" id="edit_pur_updated_at" />
+                        <div class="modal-header">
+                            <button type="button" class="close" data-dismiss="modal">&times;</button>
+                            <h4 class="modal-title"><i class="fa fa-pencil"></i> Edit Purchase Invoice: <span id="edit_pur_inv_display"></span></h4>
+                        </div>
+                        <div class="modal-body purchase-modal-body">
+                            <!-- Change Warning & Impact Panel -->
+                            <div id="edit_purchase_warning_panel" style="margin-bottom:15px; display:none;"></div>
+
+                            <section class="purchase-section">
+                                <div class="purchase-section-heading"><span>1</span><div><strong>Purchase Information</strong><small>Supplier and invoice details.</small></div></div>
+                                <div class="row">
+                                    <div class="col-md-5 form-group">
+                                        <label>Supplier <span class="text-danger">*</span></label>
+                                        <div class="purchase-search-control" id="edit_pur_supplier_picker">
+                                            <input type="hidden" id="edit_pur_supplier_select" />
+                                            <input type="text" id="edit_pur_supplier_search" class="form-control" placeholder="Type supplier name or phone" autocomplete="off" />
+                                            <div id="edit_pur_supplier_results" class="purchase-search-results" role="listbox"></div>
+                                        </div>
+                                        <small id="edit_pur_supplier_locked_note" class="text-warning" style="display:none;"><i class="fa fa-lock"></i> Supplier cannot be changed because stock has been consumed or payment allocated.</small>
+                                    </div>
+                                    <div class="col-md-4 form-group">
+                                        <label>Invoice Number <span class="text-danger">*</span></label>
+                                        <input type="text" id="edit_pur_invoice_no" class="form-control" required />
+                                    </div>
+                                    <div class="col-md-3 form-group">
+                                        <label>Invoice Date <span class="text-danger">*</span></label>
+                                        <input type="date" id="edit_pur_date_input" class="form-control" required />
+                                    </div>
+                                </div>
+                                <div class="row">
+                                    <div class="col-md-4 form-group">
+                                        <label>Payment Due Date</label>
+                                        <input type="date" id="edit_pur_due_date_input" class="form-control" />
+                                    </div>
+                                    <div class="col-md-8 form-group">
+                                        <label>Notes</label>
+                                        <input type="text" id="edit_pur_notes" class="form-control" placeholder="Optional invoice notes or edit reasons" />
+                                    </div>
+                                </div>
+                            </section>
+
+                            <section class="purchase-section">
+                                <div class="purchase-section-heading"><span>2</span><div><strong>Medicines &amp; Batches</strong><small>Edit batch numbers, expiry dates, or unconsumed quantities and prices.</small></div></div>
+                                <div class="purchase-medicine-toolbar">
+                                    <div class="purchase-search-control purchase-medicine-search">
+                                        <input type="text" id="edit_pur_medicine_search" class="form-control input-lg" placeholder="Search medicine to add to this purchase..." autocomplete="off" />
+                                        <div id="edit_pur_medicine_results" class="purchase-search-results" role="listbox"></div>
+                                    </div>
+                                </div>
+                                <div id="edit_purchase_items_cards"></div>
+                            </section>
+
+                            <div class="row purchase-lower-grid">
+                                <div class="col-md-7">
+                                    <section class="purchase-section">
+                                        <div class="purchase-section-heading"><span>3</span><div><strong>Status &amp; Balances</strong><small>Current payment and stock status.</small></div></div>
+                                        <div class="row">
+                                            <div class="col-sm-6">
+                                                <p>Status: <strong id="edit_pur_status_badge"></strong></p>
+                                                <p>Paid so far: <strong class="text-success" id="edit_pur_paid_display"></strong></p>
+                                            </div>
+                                            <div class="col-sm-6">
+                                                <p>Original Total: <strong id="edit_pur_orig_total_display"></strong></p>
+                                                <p>Revised Balance: <strong class="text-danger" id="edit_pur_new_balance_display"></strong></p>
+                                            </div>
+                                        </div>
+                                    </section>
+                                </div>
+                                <div class="col-md-5">
+                                    <section class="purchase-section purchase-summary-section">
+                                        <div class="purchase-section-heading"><span>4</span><div><strong>Summary</strong><small>Calculated from revised lines.</small></div></div>
+                                        <div class="purchase-summary-row"><span>New Total</span><strong>PKR <span id="edit_pur_grand_total">0.00</span></strong></div>
+                                        <div class="purchase-summary-row"><span>Amount Paid</span><strong class="text-success">PKR <span id="edit_pur_summary_paid">0.00</span></strong></div>
+                                        <div class="purchase-summary-row purchase-summary-balance"><span>Remaining Balance</span><strong>PKR <span id="edit_pur_summary_remaining">0.00</span></strong></div>
+                                    </section>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-default" data-dismiss="modal">Cancel</button>
+                            <button type="submit" class="btn btn-primary btn-lg" id="btn_save_edit_purchase"><i class="fa fa-save"></i> Save Changes</button>
+                        </div>
+                    </form>
                 </div>
             </div>
         </div>
@@ -2047,6 +2181,7 @@
                 <div class="modal-content">
                     <div class="modal-header">
                         <button type="button" class="close" data-dismiss="modal">&times;</button>
+                        <button type="button" class="btn btn-sm btn-info pull-right m-r-15" id="btn_stmt_view_bills" title="View all bills for this customer"><i class="fa fa-history"></i> All Bills</button>
                         <h4 class="modal-title"><i class="fa fa-book"></i> Customer Khata Statement</h4>
                     </div>
                     <div class="modal-body">
@@ -2078,6 +2213,85 @@
                         </div>
                     </div>
                     <div class="modal-footer">
+                        <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- MODAL: CUSTOMER BILLS HISTORY -->
+        <div id="modal_customer_bills" class="modal fade modal-enterprise" tabindex="-1" role="dialog" aria-hidden="true">
+            <div class="modal-dialog modal-lg" style="width: 92%; max-width: 1050px;">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <button type="button" class="close" data-dismiss="modal">&times;</button>
+                        <h4 class="modal-title"><i class="fa fa-history"></i> Customer Bill History: <strong id="cbills_customer_name">-</strong></h4>
+                    </div>
+                    <div class="modal-body">
+                        <input type="hidden" id="cbills_customer_id" />
+                        <!-- Filter toolbar -->
+                        <div class="toolbar-flex" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; background: var(--bg-surface-2, #f8fafc); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-color, #e2e8f0);">
+                            <div class="btn-group btn-group-sm" id="cbills_date_presets">
+                                <button type="button" class="btn btn-default" data-range="today">Today</button>
+                                <button type="button" class="btn btn-default" data-range="this_week">This Week</button>
+                                <button type="button" class="btn btn-default" data-range="this_month">This Month</button>
+                                <button type="button" class="btn btn-default active" data-range="all">All Time</button>
+                                <button type="button" class="btn btn-default" data-range="custom">Custom</button>
+                            </div>
+                            <div id="cbills_custom_dates" style="display: none; gap: 4px; align-items: center;">
+                                <input type="text" id="cbills_date_from" class="form-control input-sm" style="width: 105px;" placeholder="YYYY-MM-DD">
+                                <span class="text-muted">to</span>
+                                <input type="text" id="cbills_date_to" class="form-control input-sm" style="width: 105px;" placeholder="YYYY-MM-DD">
+                                <button type="button" class="btn btn-xs btn-primary" id="cbills_btn_apply_dates">Apply</button>
+                            </div>
+                            <div style="flex: 1; min-width: 160px;">
+                                <input type="text" id="cbills_search_input" class="form-control input-sm" placeholder="Search bill ref / ID...">
+                            </div>
+                            <div class="checkbox checkbox-primary" style="margin: 0; padding-top: 3px;">
+                                <label style="font-size: 12px; cursor: pointer;">
+                                    <input type="checkbox" id="cbills_unpaid_only"> Only unpaid / with due
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- Walk-in help notice -->
+                        <div id="cbills_walkin_notice" class="alert alert-info" style="display: none; margin-bottom: 12px; font-size: 12px;">
+                            <i class="fa fa-info-circle"></i> <strong>Walk-in Sales:</strong> Walk-in customers have no registered profile and cannot be tracked by customer history. Select a registered customer to view their bills.
+                        </div>
+
+                        <!-- Table -->
+                        <div class="table-responsive" style="max-height: 420px; overflow-y: auto;">
+                            <table class="enterprise-table" id="cbills_table">
+                                <thead>
+                                    <tr>
+                                        <th>Date &amp; Time</th>
+                                        <th>Bill Reference</th>
+                                        <th>Items</th>
+                                        <th class="text-right">Total</th>
+                                        <th class="text-right">Paid</th>
+                                        <th class="text-right">Due</th>
+                                        <th>Payment</th>
+                                        <th>Cashier</th>
+                                        <th>Status</th>
+                                        <th class="text-center">Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="cbills_table_body">
+                                    <tr><td colspan="10" class="text-center text-muted">Loading customer bills...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <!-- Summary footer row -->
+                        <div id="cbills_summary_bar" style="margin-top: 10px; padding: 10px 14px; background: var(--bg-surface-2, #f8fafc); border: 1px solid var(--border-color, #e2e8f0); border-radius: 6px; display: flex; justify-content: space-between; flex-wrap: wrap; font-size: 13px;">
+                            <div>Total Bills: <strong id="cbills_sum_count">0</strong></div>
+                            <div>Total Billed: <strong id="cbills_sum_billed" class="text-primary">PKR 0.00</strong></div>
+                            <div>Total Paid: <strong id="cbills_sum_paid" class="text-success">PKR 0.00</strong></div>
+                            <div>Total Due: <strong id="cbills_sum_due" class="text-danger">PKR 0.00</strong></div>
+                        </div>
+                    </div>
+                    <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center;">
+                        <div id="cbills_pagination_info" class="text-muted" style="font-size: 12px;"></div>
                         <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
                     </div>
                 </div>

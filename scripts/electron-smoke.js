@@ -12,8 +12,8 @@ if (legacy) {
   process.env.APPNAME = 'PharmaSpot';
   const { db } = require('../api/sqlite');
   const password = require('bcrypt').hashSync('admin', 10);
-  db.prepare(`INSERT INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings)
-    VALUES (1,'admin','Administrator',?,1,1,1,1,1)`).run(password);
+  db.prepare(`INSERT INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings,is_owner)
+    VALUES (1,'admin','Administrator',?,1,1,1,1,1,1)`).run(password);
 }
 app.setPath('appData', dataPath);
 BrowserWindow.prototype.show = function () {};

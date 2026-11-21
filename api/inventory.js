@@ -7,6 +7,7 @@ const validator = require('validator');
 const sanitizeFilename = require('sanitize-filename');
 const { filterFile } = require('../assets/js/utils');
 const { db, transaction, cents, audit } = require('./sqlite');
+const { isOwner } = require('./users');
 const {
   formatStockPacks,
   calcCumulativeCost,
@@ -214,7 +215,7 @@ app.post('/product', (req, res) => upload(req, res, error => {
             db.prepare('UPDATE inventory_batches SET expiry_date = ? WHERE id = ?').run(newIso, pBatches[0].id);
           } else if (pBatches.length === 0 && quantity > 0) {
             db.prepare(`INSERT INTO inventory_batches (product_id, batch_number, expiry_date, initial_quantity, quantity_available, unit_cost_cents, received_date)
-              VALUES (?, 'INITIAL', ?, ?, ?, 0, date('now'))`).run(id, newIso, quantity, quantity);
+              VALUES (?, 'INITIAL', ?, ?, ?, 0, ?)`).run(id, newIso, quantity, quantity, moment().utcOffset('+05:00').format('YYYY-MM-DD'));
           }
           const auditUserId = body.userId || (req.user && req.user.id) || null;
           audit(auditUserId, 'UPDATE_PRODUCT_EXPIRY', 'products', id, {
@@ -288,8 +289,8 @@ app.get('/batches/:productId', (req, res) => {
         : moment().add(1, 'year').format('YYYY-MM-DD');
       const ins = db.prepare(`
         INSERT INTO inventory_batches (product_id, batch_number, expiry_date, initial_quantity, quantity_available, unit_cost_cents, received_date)
-        VALUES (?, 'INITIAL', ?, ?, ?, 0, date('now'))
-      `).run(productId, formattedExpiry, Number(prod.quantity), Number(prod.quantity));
+        VALUES (?, 'INITIAL', ?, ?, ?, 0, ?)
+      `).run(productId, formattedExpiry, Number(prod.quantity), Number(prod.quantity), moment().utcOffset('+05:00').format('YYYY-MM-DD'));
       batches = db.prepare(`
         SELECT b.id, b.product_id, b.supplier_id, b.purchase_id, b.batch_number,
                b.expiry_date, b.initial_quantity, b.quantity_available, b.unit_cost_cents,
@@ -327,7 +328,7 @@ app.put('/batch/:batchId', (req, res) => {
 
     const isoDate = m.format('YYYY-MM-DD');
     const legacyDate = m.format('DD-MMM-YYYY');
-    const isPast = m.isSameOrBefore(moment(), 'day');
+    const isPast = m.isSameOrBefore(moment().utcOffset('+05:00'), 'day');
 
     const dup = db.prepare(`
       SELECT id FROM inventory_batches
@@ -344,9 +345,8 @@ app.put('/batch/:batchId', (req, res) => {
 
     if ((req.body.unit_cost !== undefined && req.body.unit_cost !== null && String(req.body.unit_cost).trim() !== '') ||
         (req.body.pack_cost !== undefined && req.body.pack_cost !== null && String(req.body.pack_cost).trim() !== '')) {
-      const canManageProducts = req.authUser && (req.authUser._id === 1 || req.authUser.perm_products === 1);
-      if (!canManageProducts) {
-        return res.status(403).json({ error: 'Permission denied', message: 'Only authorized users can set batch cost.' });
+      if (!req.authUser || !isOwner(req.authUser)) {
+        return res.status(403).json({ error: 'Permission denied', message: 'Only the store owner can set batch cost.' });
       }
 
       if (currentCost > 0) {

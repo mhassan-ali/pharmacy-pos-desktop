@@ -1,6 +1,7 @@
 const express = require('express');
 const app = express();
 const validator = require('validator');
+const moment = require('moment');
 const { db, transaction, cents, pkr, audit } = require('./sqlite');
 const { postJournalEntry, recordCashbookEntry } = require('./accounting');
 
@@ -71,11 +72,11 @@ app.get('/all', (req, res) => {
     }
     if (start) {
       query += ' AND date(e.expense_date) >= date(?)';
-      params.push(new Date(start).toISOString().slice(0, 10));
+      params.push(moment(start, ['YYYY-MM-DD', moment.ISO_8601]).utcOffset('+05:00').format('YYYY-MM-DD'));
     }
     if (end) {
       query += ' AND date(e.expense_date) <= date(?)';
-      params.push(new Date(end).toISOString().slice(0, 10));
+      params.push(moment(end, ['YYYY-MM-DD', moment.ISO_8601]).utcOffset('+05:00').format('YYYY-MM-DD'));
     }
 
     query += ' ORDER BY e.expense_date DESC, e.id DESC';

@@ -9,13 +9,17 @@ $(document).ready(function () {
   });
 
   function searchOpenOrders() {
-    var matcher = new RegExp($("#holdOrderInput").val(), "gi");
-    $(".order")
-      .show()
-      .not(function () {
-        return matcher.test($(this).find(".ref_number").text());
-      })
-      .hide();
+    var query = ($("#holdOrderInput").val() || "").trim().toLowerCase();
+    $(".order").each(function () {
+      var text = $(this).text().toLowerCase();
+      var ref = String($(this).data("ref") || "").toLowerCase();
+      var cust = String($(this).data("customer") || "").toLowerCase();
+      if (!query || text.includes(query) || ref.includes(query) || cust.includes(query)) {
+        $(this).show();
+      } else {
+        $(this).hide();
+      }
+    });
   }
 
   var $searchHoldOrder = $("#holdOrderInput").on("input", function () {
@@ -29,13 +33,19 @@ $(document).ready(function () {
   });
 
   function searchCustomerOrders() {
-    var matcher = new RegExp($("#holdCustomerOrderInput").val(), "gi");
-    $(".customer-order")
-      .show()
-      .not(function () {
-        return matcher.test($(this).find(".customer_name").text());
-      })
-      .hide();
+    if (typeof window.filterPosOrdersTable === "function") {
+      window.filterPosOrdersTable();
+      return;
+    }
+    var query = ($("#holdCustomerOrderInput").val() || "").trim().toLowerCase();
+    $(".customer-order").each(function () {
+      var text = $(this).text().toLowerCase();
+      if (!query || text.includes(query)) {
+        $(this).show();
+      } else {
+        $(this).hide();
+      }
+    });
   }
 
   $("#holdCustomerOrderInput").on("input", function () {

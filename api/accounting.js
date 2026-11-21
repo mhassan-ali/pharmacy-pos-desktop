@@ -1,4 +1,5 @@
 const { db, transaction, cents, pkr, audit } = require('./sqlite');
+const moment = require('moment');
 
 /**
  * Account Codes:
@@ -17,7 +18,7 @@ const { db, transaction, cents, pkr, audit } = require('./sqlite');
  */
 
 function generateEntryNumber(prefix = 'JE') {
-  const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const dateStr = moment().utcOffset('+05:00').format('YYYYMMDD');
   const countRow = db.prepare("SELECT COUNT(*) AS count FROM journal_entries WHERE entry_number LIKE ?").get(`${prefix}-${dateStr}-%`);
   const seq = String((countRow ? countRow.count : 0) + 1).padStart(4, '0');
   return `${prefix}-${dateStr}-${seq}`;

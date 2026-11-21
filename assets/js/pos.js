@@ -85,6 +85,9 @@ let customerOrderLocation = $("#renderCustomerOrders");
 let storage = new Store();
 window.storage = storage;
 let settings;
+function getCurrencySymbol() {
+  return (settings && settings.symbol) ? validator.unescape(settings.symbol) : "PKR";
+}
 let platform = { app: "Standalone", till: 1, mac: "" };
 let user = {};
 let isPaymentSubmitting = false;
@@ -339,8 +342,8 @@ function restorePosDraft() {
     console.error("Error restoring POS draft:", err);
   }
 }
-let start = moment().startOf("month");
-let end = moment().endOf("day");
+let start = moment().utcOffset("+05:00").startOf("month");
+let end = moment().utcOffset("+05:00").endOf("day");
 let start_date = start.format("YYYY-MM-DD");
 let end_date = end.format("YYYY-MM-DD");
 let by_till = 0;
@@ -389,23 +392,23 @@ $(function () {
       timePicker: false,
       // minDate: '',
       ranges: {
-        Today: [moment().startOf("day"), moment().endOf("day")],
+        Today: [moment().utcOffset("+05:00").startOf("day"), moment().utcOffset("+05:00").endOf("day")],
         Yesterday: [
-          moment().subtract(1, "days").startOf("day"),
-          moment().subtract(1, "days").endOf("day"),
+          moment().utcOffset("+05:00").subtract(1, "days").startOf("day"),
+          moment().utcOffset("+05:00").subtract(1, "days").endOf("day"),
         ],
         "Last 7 Days": [
-          moment().subtract(6, "days").startOf("day"),
-          moment().endOf("day"),
+          moment().utcOffset("+05:00").subtract(6, "days").startOf("day"),
+          moment().utcOffset("+05:00").endOf("day"),
         ],
         "Last 30 Days": [
-          moment().subtract(29, "days").startOf("day"),
-          moment().endOf("day"),
+          moment().utcOffset("+05:00").subtract(29, "days").startOf("day"),
+          moment().utcOffset("+05:00").endOf("day"),
         ],
-        "This Month": [moment().startOf("month"), moment().endOf("day")],
+        "This Month": [moment().utcOffset("+05:00").startOf("month"), moment().utcOffset("+05:00").endOf("day")],
         "Last Month": [
-          moment().subtract(1, "month").startOf("month"),
-          moment().subtract(1, "month").endOf("month"),
+          moment().utcOffset("+05:00").subtract(1, "month").startOf("month"),
+          moment().utcOffset("+05:00").subtract(1, "month").endOf("month"),
         ],
       },
     },
@@ -1151,7 +1154,7 @@ if (auth == undefined || !auth.token) {
 
         let unitLabel = currentUnit === 'box' ? 'Box' : (currentUnit === 'strip' ? 'Strip' : baseUnitName);
         let subPriceHtml = (hasPackLevels || data.base_unit)
-          ? `<br><small class="text-muted" style="font-size:10px;">@ ${validator.unescape(settings.symbol)} ${moneyFormat(Number(data.price).toFixed(2))} / ${DOMPurify.sanitize(unitLabel)}</small>`
+          ? `<br><small class="text-muted" style="font-size:10px;">@ ${getCurrencySymbol()} ${moneyFormat(Number(data.price).toFixed(2))} / ${DOMPurify.sanitize(unitLabel)}</small>`
           : '';
 
         $("#cartTable .card-body").append(
@@ -1194,7 +1197,7 @@ if (auth == undefined || !auth.token) {
             $("<div>", {
               class: "col-md-3 text-right",
               style: "font-weight:600; font-size:12px; padding:0 5px;",
-              html: validator.unescape(settings.symbol) + " " + moneyFormat((data.price * data.quantity).toFixed(2)) + subPriceHtml
+              html: getCurrencySymbol() + " " + moneyFormat((data.price * data.quantity).toFixed(2)) + subPriceHtml
             }),
             $("<div>", { class: "col-md-1 text-center", style: "padding:0;" }).append(
               $("<button>", {
@@ -1416,8 +1419,8 @@ if (auth == undefined || !auth.token) {
 
         const lineTotal = Number(item.price) * Number(item.quantity);
         const priceDisplay = (item.quantity > 1)
-          ? `${DOMPurify.sanitize(validator.unescape(settings.symbol))} ${moneyFormat(lineTotal.toFixed(2))}<br><small style="color:#333333;font-size:8px;">(@ ${moneyFormat(Number(item.price).toFixed(2))})</small>`
-          : `${DOMPurify.sanitize(validator.unescape(settings.symbol))} ${moneyFormat(lineTotal.toFixed(2))}`;
+          ? `${DOMPurify.sanitize(getCurrencySymbol())} ${moneyFormat(lineTotal.toFixed(2))}<br><small style="color:#333333;font-size:8px;">(@ ${moneyFormat(Number(item.price).toFixed(2))})</small>`
+          : `${DOMPurify.sanitize(getCurrencySymbol())} ${moneyFormat(lineTotal.toFixed(2))}`;
 
         items += `<tr><td>${DOMPurify.sanitize(item.product_name)}${catBadge}</td><td>${
           DOMPurify.sanitize(qtyText)
@@ -1475,14 +1478,14 @@ if (auth == undefined || !auth.token) {
         payment = `<tr>
                         <td>Paid</td>
                         <td>:</td>
-                        <td class="text-right">${validator.unescape(settings.symbol)} ${moneyFormat(
+                        <td class="text-right">${getCurrencySymbol()} ${moneyFormat(
                           Math.abs(paid).toFixed(2),
                         )}</td>
                     </tr>
                     <tr>
                         <td>Change</td>
                         <td>:</td>
-                        <td class="text-right">${validator.unescape(settings.symbol)} ${moneyFormat(
+                        <td class="text-right">${getCurrencySymbol()} ${moneyFormat(
                           Math.abs(change).toFixed(2),
                         )}</td>
                     </tr>
@@ -1493,11 +1496,11 @@ if (auth == undefined || !auth.token) {
                     </tr>`;
       }
 
-      if (settings.charge_tax) {
+      if (settings && settings.charge_tax) {
         tax_row = `<tr>
                     <td>VAT(${validator.unescape(settings.percentage)})% </td>
                     <td>:</td>
-                    <td class="text-right">${validator.unescape(settings.symbol)} ${moneyFormat(
+                    <td class="text-right">${getCurrencySymbol()} ${moneyFormat(
                       parseFloat(totalVat).toFixed(2),
                     )}</td>
                 </tr>`;
@@ -1570,7 +1573,7 @@ if (auth == undefined || !auth.token) {
             <tr>                        
                 <td><b>Subtotal</b></td>
                 <td>:</td>
-                <td class="text-right"><b>${validator.unescape(settings.symbol)}${moneyFormat(
+                <td class="text-right"><b>${getCurrencySymbol()}${moneyFormat(
                   subTotal.toFixed(2),
                 )}</b></td>
             </tr>
@@ -1579,7 +1582,7 @@ if (auth == undefined || !auth.token) {
                 <td>:</td>
                 <td class="text-right">${
                   discount > 0
-                    ? validator.unescape(settings.symbol) + " " +
+                    ? getCurrencySymbol() + " " +
                       moneyFormat(parseFloat(discount).toFixed(2))
                     : ""
                 }</td>
@@ -1589,7 +1592,7 @@ if (auth == undefined || !auth.token) {
                 <td><h5>Total</h5></td>
                 <td><h5>:</h5></td>
                 <td class="text-right">
-                    <h5>${validator.unescape(settings.symbol)} ${moneyFormat(
+                    <h5>${getCurrencySymbol()} ${moneyFormat(
                       parseFloat(orderTotal).toFixed(2),
                     )}</h3>
                 </td>
@@ -1695,6 +1698,7 @@ if (auth == undefined || !auth.token) {
 
         error: function (xhr) {
           enablePaymentButtons();
+          pendingSaleData = null;
           $(".loading").hide();
           const serverError = (xhr && xhr.responseJSON && (xhr.responseJSON.message || xhr.responseJSON.error)) || (xhr && xhr.responseText) || "Transaction could not be completed.";
           console.error("Payment failed:", serverError, xhr);
@@ -1711,71 +1715,75 @@ if (auth == undefined || !auth.token) {
       holdOrderList = data;
       holdOrderlocation.empty();
       // clearInterval(dotInterval);
-      $(this).renderHoldOrders(holdOrderList, holdOrderlocation, 1);
+      $.fn.renderHoldOrders(holdOrderList, holdOrderlocation, 1);
     });
 
     $.fn.getHoldOrders = function () {
       $.get(api + "on-hold", function (data) {
         holdOrderList = data;
-        clearInterval(dotInterval);
+        if (typeof dotInterval !== "undefined") clearInterval(dotInterval);
         holdOrderlocation.empty();
-        $(this).renderHoldOrders(holdOrderList, holdOrderlocation, 1);
+        $.fn.renderHoldOrders(holdOrderList, holdOrderlocation, 1);
       });
     };
 
     $.fn.renderHoldOrders = function (data, renderLocation, orderType) {
+      renderLocation.empty();
+      if (!data || data.length === 0) {
+        renderLocation.html('<div class="col-xs-12 text-center text-muted" style="padding: 40px 15px;"><i class="fa fa-shopping-basket fa-3x m-b-10" style="opacity:0.5;"></i><p style="font-size:14px;">No open tabs or held orders.</p></div>');
+        return;
+      }
+
       $.each(data, function (index, order) {
-        $(this).calculatePrice(order);
+        let custName = "Walk in customer";
+        if (order.customer && order.customer !== 0 && order.customer !== "0") {
+          custName = typeof order.customer === "object" ? (order.customer.name || "Customer") : "Customer #" + order.customer;
+        }
+
+        const itemsList = Array.isArray(order.items) ? order.items : [];
+        const dateStr = order.date ? moment(order.date).utcOffset("+05:00").format("YYYY-MM-DD hh:mm A") : "";
+        const refDisplay = order.refNumber || order.ref_number || (order._id ? String(order._id).slice(-8) : "-");
+        const totalDisplay = ((settings && settings.symbol) ? validator.unescape(settings.symbol) : "PKR") + " " + moneyFormat(Number(order.total || 0).toFixed(2));
+
         renderLocation.append(
           $("<div>", {
-            class:
-              orderType == 1 ? "col-md-3 order" : "col-md-3 customer-order",
+            class: "col-md-4 col-sm-6 order",
+            style: "margin-bottom: 12px;",
+            "data-ref": String(order.refNumber || order.ref_number || "").toLowerCase(),
+            "data-customer": custName.toLowerCase(),
+            "data-id": String(order._id || "").toLowerCase()
           }).append(
-            $("<a>").append(
-              $("<div>", { class: "card-box order-box" }).append(
-                $("<p>").append(
-                  $("<b>", { text: "Ref :" }),
-                  $("<span>", { text: order.ref_number, class: "ref_number" }),
-                  $("<br>"),
-                  $("<b>", { text: "Price :" }),
-                  $("<span>", {
-                    text: order.total,
-                    class: "label label-info",
-                    style: "font-size:14px;",
-                  }),
-                  $("<br>"),
-                  $("<b>", { text: "Items :" }),
-                  $("<span>", { text: order.items.length }),
-                  $("<br>"),
-                  $("<b>", { text: "Customer :" }),
-                  $("<span>", {
-                    text:
-                      order.customer != 0
-                        ? order.customer.name
-                        : "Walk in customer",
-                    class: "customer_name",
-                  }),
+            $("<div>", { class: "card-box order-box", style: "border: 1px solid var(--border-color, #e2e8f0); border-radius: 6px; padding: 12px; background: var(--bg-surface-1, #fff);" }).append(
+              $("<div style='margin-bottom:8px;'>").append(
+                $("<div style='display:flex; justify-content:space-between; align-items:center;'>").append(
+                  $("<span>", { style: "font-size:13px; font-weight:bold;" }).append(
+                    $("<span>", { text: "Ref: " }),
+                    $("<span>", { class: "ref_number", text: refDisplay })
+                  ),
+                  $("<span>", { class: "badge badge-primary", text: totalDisplay, style: "font-size:12px; padding:4px 8px;" })
                 ),
-                $("<button>", {
-                  class: "btn btn-danger del",
-                  onclick:
-                    "$(this).deleteOrder(" + index + "," + orderType + ")",
-                }).append($("<i>", { class: "fa fa-trash" })),
-
-                $("<button>", {
-                  class: "btn btn-default",
-                  onclick:
-                    "$(this).orderDetails(" + index + "," + orderType + ")",
-                }).append($("<span>", { class: "fa fa-shopping-basket" })),
-
-                $("<button>", {
-                  class: "btn btn-success",
-                  title: "Mark as paid",
-                  onclick: "$(this).payOrder(" + index + "," + orderType + ")",
-                }).append($("<span>", { class: "fa fa-money" })),
+                $("<small class='text-muted' style='display:block; margin-top:2px;'>").text(dateStr),
+                $("<div class='customer_name' style='font-size:12px; margin-top:4px;'>").append(
+                  $("<b>").text("Customer: "),
+                  $("<span>").text(custName)
+                ),
+                $("<div style='font-size:12px; color:var(--text-muted);'>").text("Items: " + itemsList.length + " (" + itemsList.slice(0, 2).map(i => i.product_name).join(", ") + (itemsList.length > 2 ? "..." : "") + ")")
               ),
-            ),
-          ),
+              $("<div style='display:flex; gap:6px; justify-content:flex-end; border-top:1px solid var(--border-color, #eee); padding-top:8px;'>").append(
+                $("<button>", {
+                  class: "btn btn-xs btn-danger del",
+                  title: "Delete Held Order",
+                  onclick: "$(this).deleteOrder(" + index + "," + orderType + ")"
+                }).append($("<i>", { class: "fa fa-trash" }), $("<span>").text(" Delete")),
+
+                $("<button>", {
+                  class: "btn btn-xs btn-primary",
+                  title: "Resume this order in POS",
+                  onclick: "$(this).orderDetails(" + index + "," + orderType + ")"
+                }).append($("<i>", { class: "fa fa-folder-open fa-shopping-basket" }), $("<span>").text(" Open / Resume"))
+              )
+            )
+          )
         );
       });
     };
@@ -1969,8 +1977,8 @@ if (auth == undefined || !auth.token) {
             contentType: "application/json; charset=utf-8",
             cache: false,
             success: function (data) {
-              $(this).getHoldOrders();
-              $(this).getCustomerOrders();
+              $.fn.getHoldOrders();
+              $.fn.getCustomerOrders();
 
               notiflix.Report.success(
                 "Deleted!",
@@ -1986,13 +1994,269 @@ if (auth == undefined || !auth.token) {
       );
     };
 
-    $.fn.getCustomerOrders = function () {
-      $.get(api + "customer-orders", function (data) {
-        //clearInterval(dotInterval);
-        customerOrderList = data;
-        customerOrderLocation.empty();
-        $(this).renderHoldOrders(customerOrderList, customerOrderLocation, 2);
+    let currentOrdersPreset = "today";
+    window.posCompletedOrdersList = [];
+
+    window.renderPosOrdersTable = function () {
+      const q = ($("#holdCustomerOrderInput").val() || "").trim().toLowerCase();
+      const $tbody = $("#renderCustomerOrders");
+      $tbody.empty();
+
+      let filtered = window.posCompletedOrdersList || [];
+      if (q) {
+        filtered = filtered.filter(order => {
+          const ref = String(order.ref_number || "").toLowerCase();
+          const orderId = String(order._id || order.order || "").toLowerCase();
+          let custName = "";
+          if (order.customer && order.customer !== 0 && order.customer !== "0") {
+            custName = typeof order.customer === "object" ? (order.customer.name || "") : "Customer #" + order.customer;
+          } else {
+            custName = "walk in customer";
+          }
+          const cashier = String(order.user || "").toLowerCase();
+          return ref.includes(q) || orderId.includes(q) || custName.toLowerCase().includes(q) || cashier.includes(q);
+        });
+      }
+
+      if (!filtered || filtered.length === 0) {
+        $tbody.html('<tr><td colspan="10" class="text-center text-muted" style="padding: 30px;">No completed orders found.</td></tr>');
+        $("#pos_orders_count_info").text("Showing 0 orders");
+        return;
+      }
+
+      const sym = ((settings && settings.symbol) ? validator.unescape(settings.symbol) : "PKR") + " ";
+
+      filtered.forEach((order) => {
+        let custName = "Walk in customer";
+        if (order.customer && order.customer !== 0 && order.customer !== "0") {
+          custName = typeof order.customer === "object" ? (order.customer.name || "Customer") : "Customer #" + order.customer;
+        }
+
+        const itemsList = Array.isArray(order.items) ? order.items : [];
+        const dateStr = order.date ? moment(order.date).utcOffset("+05:00").format("YYYY-MM-DD hh:mm A") : "-";
+        const refDisplay = order.ref_number || (order.order ? String(order.order) : String(order._id || "-"));
+        const total = Number(order.total || 0);
+        const paid = Number(order.paid_amount != null ? order.paid_amount : order.paid || 0);
+        const due = Number(order.outstanding != null ? order.outstanding : Math.max(0, total - paid));
+        const paymentType = order.payment_type || (due > 0 ? (paid > 0 ? "Mixed" : "Credit") : "Cash");
+        const cashier = order.user || "Unknown";
+
+        const $tr = $("<tr>").append(
+          $("<td>").text(dateStr),
+          $("<td>").html("<strong>" + _.escape(refDisplay) + "</strong>"),
+          $("<td>").text(custName),
+          $("<td class='text-right'>").text(itemsList.length),
+          $("<td class='text-right font-weight-bold'>").text(sym + moneyFormat(total.toFixed(2))),
+          $("<td class='text-right text-success'>").text(sym + moneyFormat(paid.toFixed(2))),
+          $("<td class='text-right " + (due > 0 ? "text-danger font-weight-bold" : "text-muted") + "'>").text(sym + moneyFormat(due.toFixed(2))),
+          $("<td>").html("<span class='label " + (paymentType === 'Cash' ? 'label-success' : (paymentType === 'Credit' ? 'label-danger' : 'label-warning')) + "'>" + _.escape(paymentType) + "</span>"),
+          $("<td>").text(cashier),
+          $("<td class='text-center'>").append(
+            $("<button>", {
+              type: "button",
+              class: "btn btn-xs btn-info btn-pos-view-receipt",
+              "data-id": order._id || order.order,
+              title: "View & Reprint Receipt"
+            }).html('<i class="fa fa-file-text-o"></i> Receipt')
+          )
+        );
+        $tbody.append($tr);
       });
+
+      $("#pos_orders_count_info").text("Showing " + filtered.length + " completed order(s)");
+    };
+
+    window.filterPosOrdersTable = window.renderPosOrdersTable;
+
+    $.fn.getCustomerOrders = function (rangePreset) {
+      if (rangePreset) {
+        currentOrdersPreset = rangePreset;
+      } else {
+        rangePreset = currentOrdersPreset || "today";
+      }
+
+      $("#pos_orders_filter_presets button").removeClass("active");
+      $("#pos_orders_filter_presets button[data-range='" + rangePreset + "']").addClass("active");
+
+      let queryParams = "status=1";
+      const nowKarachi = moment().utcOffset("+05:00");
+
+      if (rangePreset === "today") {
+        const todayStr = nowKarachi.format("YYYY-MM-DD");
+        queryParams += "&start=" + todayStr + "&end=" + todayStr;
+      } else if (rangePreset === "this_week") {
+        const startWeek = nowKarachi.clone().startOf("week").format("YYYY-MM-DD");
+        const endWeek = nowKarachi.clone().endOf("week").format("YYYY-MM-DD");
+        queryParams += "&start=" + startWeek + "&end=" + endWeek;
+      } else if (rangePreset === "this_month") {
+        const startMonth = nowKarachi.clone().startOf("month").format("YYYY-MM-DD");
+        const endMonth = nowKarachi.clone().endOf("month").format("YYYY-MM-DD");
+        queryParams += "&start=" + startMonth + "&end=" + endMonth;
+      } else if (rangePreset === "all") {
+        // no date bounds
+      }
+
+      $("#renderCustomerOrders").html('<tr><td colspan="10" class="text-center text-muted" style="padding: 30px;"><i class="fa fa-spinner fa-spin m-r-5"></i> Loading completed orders...</td></tr>');
+
+      $.ajax({
+        url: api + "by-date?" + queryParams,
+        type: "GET",
+        dataType: "json",
+        success: function (data) {
+          window.posCompletedOrdersList = Array.isArray(data) ? data : [];
+          customerOrderList = window.posCompletedOrdersList;
+          window.renderPosOrdersTable();
+        },
+        error: function (xhr) {
+          console.error("Failed to load completed orders:", xhr);
+          $("#renderCustomerOrders").html('<tr><td colspan="10" class="text-center text-danger" style="padding: 30px;">Error loading orders. Please try again.</td></tr>');
+        }
+      });
+    };
+
+    let currentCbillsPreset = "all";
+    let currentCbillsPage = 1;
+
+    window.openCustomerBillsModal = function (customerId, customerName) {
+      if (!customerId || customerId === 0 || customerId === "0") {
+        $("#cbills_customer_id").val("");
+        $("#cbills_customer_name").text("Walk-in Customer");
+        $("#cbills_walkin_notice").show();
+        $("#cbills_table").hide();
+        $("#cbills_summary_bar").hide();
+        $("#cbills_pagination_info").empty();
+        $("#modal_customer_bills").modal("show");
+        return;
+      }
+
+      $("#cbills_customer_id").val(customerId);
+      $("#cbills_customer_name").text(customerName || "Customer #" + customerId);
+      $("#cbills_walkin_notice").hide();
+      $("#cbills_table").show();
+      $("#cbills_summary_bar").show();
+
+      // Reset filters
+      currentCbillsPreset = "all";
+      currentCbillsPage = 1;
+      $("#cbills_date_presets button").removeClass("active");
+      $("#cbills_date_presets button[data-range='all']").addClass("active");
+      $("#cbills_custom_dates").hide();
+      $("#cbills_date_from").val("");
+      $("#cbills_date_to").val("");
+      $("#cbills_search_input").val("");
+      $("#cbills_unpaid_only").prop("checked", false);
+
+      window.fetchCustomerBills(1);
+      $("#modal_customer_bills").modal("show");
+    };
+
+    window.fetchCustomerBills = function (page) {
+      const custId = $("#cbills_customer_id").val();
+      if (!custId) return;
+
+      currentCbillsPage = page || 1;
+      let params = "page=" + currentCbillsPage + "&limit=50";
+
+      const nowKarachi = moment().utcOffset("+05:00");
+      if (currentCbillsPreset === "today") {
+        const t = nowKarachi.format("YYYY-MM-DD");
+        params += "&start=" + t + "&end=" + t;
+      } else if (currentCbillsPreset === "this_week") {
+        params += "&start=" + nowKarachi.clone().startOf("week").format("YYYY-MM-DD") + "&end=" + nowKarachi.clone().endOf("week").format("YYYY-MM-DD");
+      } else if (currentCbillsPreset === "this_month") {
+        params += "&start=" + nowKarachi.clone().startOf("month").format("YYYY-MM-DD") + "&end=" + nowKarachi.clone().endOf("month").format("YYYY-MM-DD");
+      } else if (currentCbillsPreset === "custom") {
+        const from = $("#cbills_date_from").val().trim();
+        const to = $("#cbills_date_to").val().trim();
+        if (from) params += "&start=" + from;
+        if (to) params += "&end=" + to;
+      }
+
+      const q = $("#cbills_search_input").val().trim();
+      if (q) params += "&search=" + encodeURIComponent(q);
+
+      if ($("#cbills_unpaid_only").is(":checked")) {
+        params += "&unpaid_only=1";
+      }
+
+      $("#cbills_table_body").html('<tr><td colspan="10" class="text-center text-muted" style="padding: 25px;"><i class="fa fa-spinner fa-spin m-r-5"></i> Loading customer bills...</td></tr>');
+
+      $.ajax({
+        url: api + "ledger/customers/" + custId + "/bills?" + params,
+        type: "GET",
+        dataType: "json",
+        success: function (res) {
+          window.renderCustomerBillsTable(res);
+        },
+        error: function (xhr) {
+          console.error("Failed to load customer bills:", xhr);
+          $("#cbills_table_body").html('<tr><td colspan="10" class="text-center text-danger" style="padding: 25px;">Error loading bills for this customer.</td></tr>');
+        }
+      });
+    };
+
+    window.renderCustomerBillsTable = function (res) {
+      const $tbody = $("#cbills_table_body");
+      $tbody.empty();
+
+      const bills = (res && res.bills) || [];
+      const summary = (res && res.summary) || {};
+      const pagination = (res && res.pagination) || {};
+      const sym = ((settings && settings.symbol) ? validator.unescape(settings.symbol) : "PKR") + " ";
+
+      $("#cbills_sum_count").text(summary.total_bills || 0);
+      $("#cbills_sum_billed").text(sym + moneyFormat(Number(summary.total_billed || 0).toFixed(2)));
+      $("#cbills_sum_paid").text(sym + moneyFormat(Number(summary.total_paid || 0).toFixed(2)));
+      $("#cbills_sum_due").text(sym + moneyFormat(Number(summary.total_due || 0).toFixed(2)));
+
+      if (bills.length === 0) {
+        $tbody.html('<tr><td colspan="10" class="text-center text-muted" style="padding: 25px;">No bills found for the selected criteria.</td></tr>');
+        $("#cbills_pagination_info").text("Showing 0 bills");
+        return;
+      }
+
+      bills.forEach(bill => {
+        let statusBadge = "<span class='label label-success'>Completed</span>";
+        if (bill.has_returns) {
+          statusBadge = "<span class='label label-warning'>" + _.escape(bill.status) + "</span>";
+        } else if (bill.due_cents > 0) {
+          statusBadge = bill.paid_cents === 0 ? "<span class='label label-danger'>Unpaid</span>" : "<span class='label label-info'>Partial</span>";
+        }
+
+        const $tr = $("<tr>").append(
+          $("<td>").text(bill.date_formatted),
+          $("<td>").html("<strong style='font-family:monospace;'>" + _.escape(bill.short_ref) + "</strong>" + (bill.ref_number ? "<br><small class='text-muted'>Ref: " + _.escape(bill.ref_number) + "</small>" : "")),
+          $("<td>").html("<span title='" + _.escape(bill.items_summary) + "'>" + bill.items_count + " items" + (bill.items_summary ? "<br><small class='text-muted'>" + _.escape(bill.items_summary) + "</small>" : "") + "</span>"),
+          $("<td class='text-right font-weight-bold'>").text(sym + moneyFormat(Number(bill.total).toFixed(2))),
+          $("<td class='text-right text-success'>").text(sym + moneyFormat(Number(bill.paid).toFixed(2))),
+          $("<td class='text-right " + (bill.due_cents > 0 ? "text-danger font-weight-bold" : "text-muted") + "'>").text(sym + moneyFormat(Number(bill.due).toFixed(2))),
+          $("<td>").html("<span class='label " + (bill.payment_type === 'Cash' ? 'label-success' : (bill.payment_type === 'Credit' ? 'label-danger' : 'label-warning')) + "'>" + _.escape(bill.payment_type) + "</span>"),
+          $("<td>").text(bill.cashier),
+          $("<td>").html(statusBadge),
+          $("<td class='text-center'>").append(
+            $("<button>", {
+              type: "button",
+              class: "btn btn-xs btn-info btn-reprint-customer-bill",
+              "data-id": bill.id,
+              title: "Reprint Bill Receipt"
+            }).html('<i class="fa fa-print"></i> Reprint')
+          )
+        );
+        $tbody.append($tr);
+      });
+
+      // Pagination info
+      let pagHtml = "Showing " + bills.length + " of " + pagination.total_count + " bills (Page " + pagination.page + " of " + pagination.total_pages + ")";
+      if (pagination.total_pages > 1) {
+        pagHtml += " &nbsp; ";
+        if (pagination.page > 1) {
+          pagHtml += `<button type="button" class="btn btn-xs btn-default cbills-prev-page" data-page="${pagination.page - 1}">&laquo; Prev</button> `;
+        }
+        if (pagination.page < pagination.total_pages) {
+          pagHtml += `<button type="button" class="btn btn-xs btn-default cbills-next-page" data-page="${pagination.page + 1}">Next &raquo;</button>`;
+        }
+      }
+      $("#cbills_pagination_info").html(pagHtml);
     };
 
     function getSelectedCustomerData() {
@@ -2127,6 +2391,11 @@ if (auth == undefined || !auth.token) {
       }
     });
 
+    $("#paymentModel").on("hidden.bs.modal", function () {
+      enablePaymentButtons();
+      pendingSaleData = null;
+    });
+
     $("#transactions").on("click", function () {
       loadTransactions();
       loadUserList();
@@ -2145,15 +2414,91 @@ if (auth == undefined || !auth.token) {
     });
 
     $("#viewRefOrders").on("click", function () {
+      $.fn.getHoldOrders();
       setTimeout(function () {
         $("#holdOrderInput").focus();
       }, 500);
     });
 
+    $("#btn_refresh_hold_orders").on("click", function () {
+      $.fn.getHoldOrders();
+    });
+
     $("#viewCustomerOrders").on("click", function () {
+      $.fn.getCustomerOrders("today");
       setTimeout(function () {
         $("#holdCustomerOrderInput").focus();
       }, 500);
+    });
+
+    $("#btn_refresh_pos_orders").on("click", function () {
+      $.fn.getCustomerOrders();
+    });
+
+    $("#pos_orders_filter_presets button").on("click", function () {
+      const range = $(this).data("range");
+      $.fn.getCustomerOrders(range);
+    });
+
+    $("#holdCustomerOrderInput").on("input", function () {
+      window.renderPosOrdersTable();
+    });
+
+    $(document).on("click", ".btn-pos-view-receipt", function (e) {
+      e.preventDefault();
+      const saleId = $(this).data("id");
+      window.viewTransactionById(saleId);
+    });
+
+    // Customer Bills Modal events
+    $("#cbills_date_presets button").on("click", function () {
+      const range = $(this).data("range");
+      currentCbillsPreset = range;
+      $("#cbills_date_presets button").removeClass("active");
+      $(this).addClass("active");
+
+      if (range === "custom") {
+        $("#cbills_custom_dates").css("display", "inline-flex");
+      } else {
+        $("#cbills_custom_dates").hide();
+        window.fetchCustomerBills(1);
+      }
+    });
+
+    $("#cbills_btn_apply_dates").on("click", function () {
+      window.fetchCustomerBills(1);
+    });
+
+    let cbillsSearchTimeout = null;
+    $("#cbills_search_input").on("input", function () {
+      clearTimeout(cbillsSearchTimeout);
+      cbillsSearchTimeout = setTimeout(function () {
+        window.fetchCustomerBills(1);
+      }, 300);
+    });
+
+    $("#cbills_unpaid_only").on("change", function () {
+      window.fetchCustomerBills(1);
+    });
+
+    $(document).on("click", ".cbills-prev-page, .cbills-next-page", function () {
+      const page = $(this).data("page");
+      window.fetchCustomerBills(page);
+    });
+
+    $(document).on("click", ".btn-reprint-customer-bill", function (e) {
+      e.preventDefault();
+      const saleId = $(this).data("id");
+      window.viewTransactionById(saleId);
+    });
+
+    $("#viewCustomerBillsBtn").on("click", function () {
+      const selected = getSelectedCustomerData();
+      if (!selected || !selected.id) {
+        window.openCustomerBillsModal(null, null);
+      } else {
+        window.openCustomerBillsModal(selected.id, selected.name);
+      }
     });
 
     function formatStockPacks(baseQty, unitsPerBox, unitsPerStrip, baseUnitName) {
@@ -3428,7 +3773,7 @@ if (auth == undefined || !auth.token) {
             <td><img style="max-height: 50px; max-width: 50px; border: 1px solid #ddd;" src="${product_img}" id="product_img"></td>
             <td>${product.name}
             ${product.expiryAlert}</td>
-            <td>${validator.unescape(settings.symbol)}${product.price}</td>
+            <td>${getCurrencySymbol()}${product.price}</td>
             <td>${product.stock == 1 ? product.quantity : "N/A"}
             ${product.stockAlert}
             </td>
@@ -3821,12 +4166,12 @@ function loadTransactions() {
 
       transaction_list += `<tr>
         <td>${_.escape(String(trans.order || trans._id || ""))}</td>
-        <td class="nobr">${moment(trans.date).format("DD-MMM-YYYY HH:mm:ss")}</td>
+        <td class="nobr">${moment(trans.date).utcOffset("+05:00").format("DD-MMM-YYYY hh:mm:ss A")}</td>
         <td>${_.escape(customerName)}</td>
-        <td>${validator.unescape(settings.symbol) + moneyFormat(total)}</td>
-        <td>${validator.unescape(settings.symbol) + moneyFormat(paid)}</td>
-        <td>${validator.unescape(settings.symbol) + moneyFormat(outstanding)}</td>
-        <td>${change > 0 ? validator.unescape(settings.symbol) + moneyFormat(Math.abs(change)) : "-"}</td>
+        <td>${getCurrencySymbol() + moneyFormat(total)}</td>
+        <td>${getCurrencySymbol() + moneyFormat(paid)}</td>
+        <td>${getCurrencySymbol() + moneyFormat(outstanding)}</td>
+        <td>${change > 0 ? getCurrencySymbol() + moneyFormat(Math.abs(change)) : "-"}</td>
         <td>${_.escape(String(trans.payment_type || "-"))}</td>
         <td>${_.escape(String(till))}</td>
         <td>${_.escape(String(cashier))}</td>
@@ -3850,7 +4195,7 @@ function loadTransactions() {
       total: result[name].total,
     }));
 
-    $("#total_sales #counter").text(validator.unescape(settings.symbol) + moneyFormat(sales));
+    $("#total_sales #counter").text(getCurrencySymbol() + moneyFormat(sales));
     $("#total_transactions #counter").text(allTransactions.length);
     loadSoldProducts();
 
@@ -3961,9 +4306,7 @@ function tillFilter(tills) {
   });
 }
 
-$.fn.viewTransaction = function (index) {
-  transaction_index = index;
-  const transaction = allTransactions[index];
+window.renderTransactionReceipt = function (transaction) {
   if (!transaction) return;
 
   let discount = Number(transaction.discount) || 0;
@@ -3994,8 +4337,8 @@ $.fn.viewTransaction = function (index) {
 
     const lineTotal = Number(item.price) * Number(item.quantity);
     const priceDisplay = (item.quantity > 1)
-      ? `${validator.unescape(settings.symbol)} ${moneyFormat(lineTotal.toFixed(2))}<br><small style="color:#333333;font-size:8px;">(@ ${moneyFormat(Number(item.price).toFixed(2))})</small>`
-      : `${validator.unescape(settings.symbol)} ${moneyFormat(lineTotal.toFixed(2))}`;
+      ? `${getCurrencySymbol()} ${moneyFormat(lineTotal.toFixed(2))}<br><small style="color:#333333;font-size:8px;">(@ ${moneyFormat(Number(item.price).toFixed(2))})</small>`
+      : `${getCurrencySymbol()} ${moneyFormat(lineTotal.toFixed(2))}`;
 
     items += `<tr><td>${_.escape(String(item.product_name || ""))}${catBadge}</td><td>${
       _.escape(qtyText)
@@ -4010,28 +4353,28 @@ $.fn.viewTransaction = function (index) {
   const payment = `<tr>
                     <td>Paid to Date</td>
                     <td>:</td>
-                    <td class="text-right">${validator.unescape(settings.symbol)} ${moneyFormat(
+                    <td class="text-right">${getCurrencySymbol()} ${moneyFormat(
                       paidAmount,
                     )}</td>
                 </tr>
                 <tr>
                     <td>Amount Received</td>
                     <td>:</td>
-                    <td class="text-right">${validator.unescape(settings.symbol)} ${moneyFormat(
+                    <td class="text-right">${getCurrencySymbol()} ${moneyFormat(
                       amountReceived,
                     )}</td>
                 </tr>
                 <tr>
                     <td>Outstanding</td>
                     <td>:</td>
-                    <td class="text-right">${validator.unescape(settings.symbol)} ${moneyFormat(
+                    <td class="text-right">${getCurrencySymbol()} ${moneyFormat(
                       outstanding,
                     )}</td>
                 </tr>
                 <tr>
                     <td>Change</td>
                     <td>:</td>
-                    <td class="text-right">${validator.unescape(settings.symbol)} ${moneyFormat(
+                    <td class="text-right">${getCurrencySymbol()} ${moneyFormat(
                       Math.abs(changeAmount),
                     )}</td>
                 </tr>
@@ -4041,32 +4384,62 @@ $.fn.viewTransaction = function (index) {
                     <td class="text-right">${_.escape(String(paymentMethod))}</td>
                 </tr>`;
 
-  if (settings.charge_tax) {
+  if (settings && settings.charge_tax) {
     tax_row = `<tr>
                 <td>Vat(${validator.unescape(settings.percentage)})% </td>
                 <td>:</td>
-                <td class="text-right">${validator.unescape(settings.symbol)}${parseFloat(
+                <td class="text-right">${getCurrencySymbol()}${parseFloat(
                   transaction.tax,
                 ).toFixed(2)}</td>
             </tr>`;
   }
 
-    logo = path.join(img_path, validator.unescape(settings.img));
+  // Returns / refunds section if present
+  let returnsRows = "";
+  let totalRefund = 0;
+  if (Array.isArray(transaction.returns) && transaction.returns.length > 0) {
+    transaction.returns.forEach(ret => {
+      const refundAmt = Number(ret.refund_amount != null ? ret.refund_amount : (ret.refund_cents ? ret.refund_cents / 100 : 0));
+      totalRefund += refundAmt;
+      const unitLabel = ret.return_unit === 'box' ? 'Box' : (ret.return_unit === 'strip' ? 'Strip' : (ret.base_unit || 'Units'));
+      returnsRows += `<tr>
+        <td style="color:#c9302c;"><span style="font-size:8px; background:#f2dede; padding:1px 3px; border-radius:2px; border:1px solid #ebccd1;">RETURN</span> ${_.escape(ret.product_name || 'Item')}</td>
+        <td>${ret.quantity} ${unitLabel}</td>
+        <td class="text-right" style="color:#c9302c;">-${getCurrencySymbol()} ${moneyFormat(refundAmt.toFixed(2))}</td>
+      </tr>`;
+    });
+  }
+
+  let returnsSection = "";
+  if (returnsRows) {
+    returnsSection = `
+      <tr><td colspan="3"><hr style="margin:5px 0; border-top:1px dashed #999;"></td></tr>
+      <tr><td colspan="3" style="font-weight:bold; color:#c9302c;">Returns & Refunds:</td></tr>
+      ${returnsRows}
+      <tr>
+        <td><b>Net Amount</b></td>
+        <td>:</td>
+        <td class="text-right"><b>${getCurrencySymbol()} ${moneyFormat(Math.max(0, Number(transaction.total) - totalRefund).toFixed(2))}</b></td>
+      </tr>
+    `;
+  }
+
+  const logo = (typeof path !== 'undefined' && typeof img_path !== 'undefined' && settings && settings.img) ? path.join(img_path, validator.unescape(settings.img)) : "";
       
-      receipt = `<div style="font-size: 10px; background-color: #ffffff; color: #000000;" id="invoice-pos" class="receipt-document-root receipt-sheet receipt printable">                            
+  let receipt = `<div style="font-size: 10px; background-color: #ffffff; color: #000000;" id="invoice-pos" class="receipt-document-root receipt-sheet receipt printable">                            
         <p style="text-align: center;">
         ${
-          checkFileExists(logo)
+          (logo && typeof checkFileExists === 'function' && checkFileExists(logo))
             ? `<img style='max-width: 50px' src='${logo}' /><br>`
             : ``
         }
-            <span style="font-size: 22px;">${validator.unescape(settings.store)}</span> <br>
-            ${validator.unescape(settings.address_one)} <br>
-            ${validator.unescape(settings.address_two)} <br>
+            <span style="font-size: 22px;">${(settings && settings.store) ? validator.unescape(settings.store) : "Multi Medicos"}</span> <br>
+            ${(settings && settings.address_one) ? validator.unescape(settings.address_one) : ""} <br>
+            ${(settings && settings.address_two) ? validator.unescape(settings.address_two) : ""} <br>
             ${
-              validator.unescape(settings.contact) != "" ? "Tel: " + validator.unescape(settings.contact) + "<br>" : ""
+              (settings && settings.contact && validator.unescape(settings.contact) != "") ? "Tel: " + validator.unescape(settings.contact) + "<br>" : ""
             } 
-            ${validator.unescape(settings.tax) != "" ? "Vat No: " + validator.unescape(settings.tax) + "<br>" : ""} 
+            ${(settings && settings.tax && validator.unescape(settings.tax) != "") ? "Vat No: " + validator.unescape(settings.tax) + "<br>" : ""} 
     </p>
     <hr>
     <left>
@@ -4075,13 +4448,12 @@ $.fn.viewTransaction = function (index) {
         Ref No : ${refNumber} <br>
         Customer : ${_.escape(customer)} <br>
         Cashier : ${_.escape(String(transaction.user || "Unknown"))} <br>
-        Date : ${moment(transaction.date).format(
-          "DD MMM YYYY HH:mm:ss",
+        Date : ${moment(transaction.date).utcOffset("+05:00").format(
+          "DD MMM YYYY hh:mm:ss A",
         )}<br>
         </p>
 
     </left>
-    <hr>
     <table width="90%">
         <thead>
         <tr>
@@ -4096,7 +4468,7 @@ $.fn.viewTransaction = function (index) {
         <tr>                        
             <td><b>Subtotal</b></td>
             <td>:</td>
-            <td class="text-right"><b>${validator.unescape(settings.symbol)}${moneyFormat(
+            <td class="text-right"><b>${getCurrencySymbol()}${moneyFormat(
               transaction.subtotal,
             )}</b></td>
         </tr>
@@ -4105,7 +4477,7 @@ $.fn.viewTransaction = function (index) {
             <td>:</td>
             <td class="text-right">${
               discount > 0
-                ? validator.unescape(settings.symbol) + " " +
+                ? getCurrencySymbol() + " " +
                   moneyFormat(
                     discount,
                   )
@@ -4119,12 +4491,13 @@ $.fn.viewTransaction = function (index) {
             <td><h5>Total</h5></td>
             <td><h5>:</h5></td>
             <td class="text-right">
-                <h5>${validator.unescape(settings.symbol)}${moneyFormat(
+                <h5>${getCurrencySymbol()}${moneyFormat(
                   transaction.total,
                 )}</h5>
             </td>
         </tr>
         ${payment}
+        ${returnsSection}
         </tbody>
         </table>
         <br>
@@ -4135,13 +4508,38 @@ $.fn.viewTransaction = function (index) {
          </p>
         </div>`;
 
-        //prevent DOM XSS; allow windows paths in img src
-        receipt = DOMPurify.sanitize(receipt,{ ALLOW_UNKNOWN_PROTOCOLS: true });
+  //prevent DOM XSS; allow windows paths in img src
+  receipt = DOMPurify.sanitize(receipt, { ALLOW_UNKNOWN_PROTOCOLS: true });
 
   $("#viewTransaction").html("");
   $("#viewTransaction").html(receipt);
 
   $("#orderModal").modal("show");
+};
+
+window.viewTransactionById = function (saleId) {
+  if (!saleId) return;
+  $(".loading").show();
+  $.ajax({
+    url: api + saleId,
+    type: "GET",
+    dataType: "json",
+    success: function (doc) {
+      $(".loading").hide();
+      window.renderTransactionReceipt(doc);
+    },
+    error: function (xhr) {
+      $(".loading").hide();
+      notiflix.Report.warning("Not Found", "Could not load transaction details for #" + saleId, "Ok");
+    }
+  });
+};
+
+$.fn.viewTransaction = function (index) {
+  transaction_index = index;
+  const transaction = allTransactions[index];
+  if (!transaction) return;
+  window.renderTransactionReceipt(transaction);
 };
 
 $("#status").on("change", function () {

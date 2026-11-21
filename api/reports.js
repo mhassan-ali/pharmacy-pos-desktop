@@ -2,6 +2,7 @@ const app = require('express')();
 const moment = require('moment');
 const { db, pkr } = require('./sqlite');
 const { formatStockPacks } = require('./pack-helpers');
+const { isOwner } = require('./users');
 
 function toKarachiMonth(isoStr) {
   if (!isoStr) return '';
@@ -131,7 +132,7 @@ function parseKarachiRange(startStr, endStr) {
 
 function requireFinancialPerm(req, res, next) {
   const auth = req.authUser;
-  if (!auth || (auth._id !== 1 && auth.perm_transactions !== 1)) {
+  if (!auth || !isOwner(auth)) {
     return res.status(403).json({ error: 'Permission denied', message: 'You do not have permission to access financial and profit reports.' });
   }
   next();
@@ -1288,12 +1289,12 @@ app.get('/payables-aging', (req, res) => {
           SELECT COUNT(*)
           FROM purchases p
           WHERE p.supplier_id = s.id AND p.purchase_status = 'received' AND p.payment_status != 'paid'
-            AND p.due_date IS NOT NULL AND date(p.due_date) < date('now')
+            AND p.due_date IS NOT NULL AND date(p.due_date) < ?
         ) AS overdue_count
       FROM suppliers s
       WHERE s.status = 'active'
       ORDER BY balance_cents DESC
-    `).all();
+    `).all(today.format('YYYY-MM-DD'));
 
     let totalSupplierPayableCents = 0;
     let overdueCountTotal = 0;

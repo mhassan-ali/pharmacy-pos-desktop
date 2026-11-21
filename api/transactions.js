@@ -235,17 +235,17 @@ app.get('/all', (_req, res) => {
   catch (error) { console.error(error); res.sendStatus(500); }
 });
 app.get('/on-hold', (_req, res) => {
-  try { res.json(db.prepare('SELECT s.*, u.fullname AS user_name FROM sales s LEFT JOIN users u ON u.id=s.user_id WHERE s.status=0').all().map(document).filter(row => row.ref_number !== '')); }
+  try { res.json(db.prepare('SELECT s.*, u.fullname AS user_name FROM sales s LEFT JOIN users u ON u.id=s.user_id WHERE s.status=0 ORDER BY s.date DESC').all().map(document)); }
   catch (error) { console.error(error); res.sendStatus(500); }
 });
 app.get('/customer-orders', (_req, res) => {
-  try { res.json(db.prepare('SELECT s.*, u.fullname AS user_name FROM sales s LEFT JOIN users u ON u.id=s.user_id WHERE s.status=0').all().map(document).filter(row => row.customer !== '0' && row.ref_number === '')); }
+  try { res.json(db.prepare('SELECT s.*, u.fullname AS user_name FROM sales s LEFT JOIN users u ON u.id=s.user_id WHERE s.status=0 ORDER BY s.date DESC').all().map(document)); }
   catch (error) { console.error(error); res.sendStatus(500); }
 });
 app.get('/by-date', (req, res) => {
-  const start = dateBoundary(req.query.start, false);
-  const end = dateBoundary(req.query.end, true);
-  const status = Number(req.query.status);
+  const start = req.query.start ? dateBoundary(req.query.start, false) : new Date('1970-01-01T00:00:00.000Z');
+  const end = req.query.end ? dateBoundary(req.query.end, true) : new Date('2099-12-31T23:59:59.999Z');
+  const status = req.query.status !== undefined && req.query.status !== null ? Number(req.query.status) : 1;
   if (!start || !end || start > end || ![0, 1].includes(status)) return res.sendStatus(400);
   try {
     let rows = db.prepare(`SELECT s.*, u.fullname AS user_name FROM sales s
@@ -293,7 +293,24 @@ app.post('/delete', (req, res) => {
   catch (error) { res.sendStatus(400); }
 });
 app.get('/:transactionId', (req, res) => {
-  try { res.json(document(find(saleId(req.params.transactionId)))); }
+  try {
+    const sId = saleId(req.params.transactionId);
+    const saleRow = find(sId);
+    if (!saleRow) return res.sendStatus(404);
+    const doc = document(saleRow);
+    const returns = db.prepare(`
+      SELECT sr.*, p.name AS product_name
+      FROM sales_returns sr
+      LEFT JOIN products p ON p.id = sr.product_id
+      WHERE sr.sale_id = ?
+      ORDER BY sr.id ASC
+    `).all(sId);
+    doc.returns = returns.map(r => ({
+      ...r,
+      refund_amount: pkr(r.refund_cents)
+    }));
+    res.json(doc);
+  }
   catch (error) { res.sendStatus(400); }
 });
 

@@ -24,6 +24,7 @@ try {
       perm_products INTEGER NOT NULL DEFAULT 0, perm_categories INTEGER NOT NULL DEFAULT 0,
       perm_transactions INTEGER NOT NULL DEFAULT 0, perm_users INTEGER NOT NULL DEFAULT 0,
       perm_settings INTEGER NOT NULL DEFAULT 0,
+      is_owner INTEGER NOT NULL DEFAULT 0,
       session_hash TEXT UNIQUE, session_expires INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS categories (
@@ -333,6 +334,24 @@ try {
   }
 
   function runMigrations(targetDb = db) {
+    // Idempotently add is_owner column to users table if table exists
+    if (hasTable(targetDb, 'users')) {
+      const userColumns = targetDb.prepare("PRAGMA table_info('users')").all().map(c => c.name);
+      if (!userColumns.includes('is_owner')) {
+        targetDb.exec("ALTER TABLE users ADD COLUMN is_owner INTEGER NOT NULL DEFAULT 0");
+      }
+      const ownerCount = targetDb.prepare("SELECT COUNT(*) AS count FROM users WHERE is_owner = 1").get().count;
+      if (ownerCount === 0) {
+        targetDb.exec(`
+          UPDATE users SET is_owner = 1 
+          WHERE id = (
+            SELECT id FROM users ORDER BY (CASE WHEN id = 1 THEN 0 ELSE 1 END), id ASC LIMIT 1
+          )
+        `);
+      }
+      targetDb.exec("DROP TRIGGER IF EXISTS trg_users_owner_first");
+    }
+
     // Idempotently add missing columns to customers table if table exists
     if (hasTable(targetDb, 'customers')) {
       const customerColumns = targetDb.prepare("PRAGMA table_info('customers')").all().map(c => c.name);

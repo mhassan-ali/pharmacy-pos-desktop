@@ -83,10 +83,10 @@ function seedDatabase(testAppData) {
 
   // Insert Owner and Cashier 2
   const password = require('bcrypt').hashSync('isolated-ui-password-123', 10);
-  db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings)
-    VALUES (1,'ui-owner','POS Cashier',?,1,1,1,1,1)`).run(password);
-  db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings)
-    VALUES (2,'ui-cashier2','Second Cashier',?,1,1,1,1,1)`).run(password);
+  db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings,is_owner)
+    VALUES (1,'ui-owner','POS Cashier',?,1,1,1,1,1,1)`).run(password);
+  db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings,is_owner)
+    VALUES (2,'ui-cashier2','Second Cashier',?,1,1,1,1,1,0)`).run(password);
 
   // Insert Category
   db.prepare(`INSERT OR IGNORE INTO categories(id,name,data_json)

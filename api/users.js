@@ -4,14 +4,22 @@ const crypto = require('crypto');
 const validator = require('validator');
 const { db, transaction } = require('./sqlite');
 
-const fields = 'id,username,fullname,password,status,perm_products,perm_categories,perm_transactions,perm_users,perm_settings,session_hash,session_expires';
+const fields = 'id,username,fullname,password,status,perm_products,perm_categories,perm_transactions,perm_users,perm_settings,is_owner,session_hash,session_expires';
 const byId = id => db.prepare(`SELECT ${fields} FROM users WHERE id=?`).get(id);
 const byName = name => db.prepare(`SELECT ${fields} FROM users WHERE username=?`).get(name);
 const permissions = ['perm_products', 'perm_categories', 'perm_transactions', 'perm_users', 'perm_settings'];
+
+function isOwner(user) {
+  if (!user) return false;
+  return Number(user.is_owner) === 1 || user.is_owner === true;
+}
+
 function safeUser(row) {
   if (!row) return null;
   const { id, session_hash, session_expires, password, ...rest } = row;
-  return { _id: id, ...rest };
+  const u = { _id: id, ...rest };
+  u.is_owner = isOwner(u) ? 1 : 0;
+  return u;
 }
 function session(row) {
   const token = crypto.randomBytes(32).toString('hex');
@@ -69,7 +77,7 @@ app.post('/setup', async (req, res) => {
     transaction(() => {
       if (db.prepare('SELECT COUNT(*) AS count FROM users').get().count !== 0) throw new Error('Owner already exists.');
       db.prepare(`INSERT INTO users(id,username,fullname,password,perm_products,perm_categories,
-        perm_transactions,perm_users,perm_settings) VALUES (1,?,?,?,1,1,1,1,1)`)
+        perm_transactions,perm_users,perm_settings,is_owner) VALUES (1,?,?,?,1,1,1,1,1,1)`)
         .run(validator.escape(username), 'Owner', hash);
     });
     res.json(session(byId(1)));
@@ -119,7 +127,9 @@ app.get('/logout/:userId', (req, res) => {
 app.delete('/user/:userId', (req, res) => {
   try {
     const id = userId(req.params.userId);
-    if (id === 1) return res.status(403).json({ error: 'Owner account cannot be deleted.' });
+    const target = byId(id);
+    if (!target) return res.sendStatus(404);
+    if (target.is_owner === 1 || id === 1) return res.status(403).json({ error: 'Owner account cannot be deleted.' });
     res.sendStatus(db.prepare('DELETE FROM users WHERE id=?').run(id).changes === 1 ? 200 : 404);
   } catch (error) { res.sendStatus(400); }
 });
@@ -157,4 +167,6 @@ app.post('/post', async (req, res) => {
   }
 });
 
+app.isOwner = isOwner;
 module.exports = app;
+module.exports.isOwner = isOwner;

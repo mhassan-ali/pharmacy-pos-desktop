@@ -1,5 +1,6 @@
 const express = require('express');
 const app = express();
+const moment = require('moment');
 const validator = require('validator');
 const { db, transaction, cents, pkr, audit, extractCustomerId } = require('./sqlite');
 const { postJournalEntry, recordCashbookEntry, getSupplierPayableFromJournal, getCustomerReceivableFromJournal, getCashbookBalance } = require('./accounting');
@@ -36,11 +37,11 @@ app.get('/payments', (req, res) => {
     }
     if (start) {
       query += ' AND p.payment_date >= ?';
-      params.push(new Date(start).toISOString().slice(0, 10));
+      params.push(moment(start, ['YYYY-MM-DD', moment.ISO_8601]).utcOffset('+05:00').format('YYYY-MM-DD'));
     }
     if (end) {
       query += ' AND p.payment_date <= ?';
-      params.push(new Date(end).toISOString().slice(0, 10));
+      params.push(moment(end, ['YYYY-MM-DD', moment.ISO_8601]).utcOffset('+05:00').format('YYYY-MM-DD'));
     }
 
     query += ' ORDER BY p.payment_date DESC, p.id DESC';
@@ -395,6 +396,192 @@ app.get('/customers/:id/unpaid-sales', (req, res) => {
   }
 });
 
+function dateBoundaryKarachi(value, endOfDay) {
+  const text = String(value || '').trim();
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(text);
+  if (!match) return null;
+  const y = match[1];
+  const m = String(match[2]).padStart(2, '0');
+  const d = String(match[3]).padStart(2, '0');
+  const normalized = `${y}-${m}-${d}`;
+  return new Date(`${normalized}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+05:00`).toISOString();
+}
+
+// GET customer bills history (all bills: cash, credit, mixed, refunded)
+app.get('/customers/:id/bills', (req, res) => {
+  try {
+    const customerId = String(req.params.id);
+    const custRow = db.prepare('SELECT id, name, data_json FROM customers WHERE id = ?').get(customerId);
+    if (!custRow) {
+      return res.status(404).json({ error: 'Customer not found.' });
+    }
+
+    const { start, end, search, unpaid_only } = req.query;
+    let query = `
+      SELECT s.*, u.fullname AS user_name
+      FROM sales s
+      LEFT JOIN users u ON u.id = s.user_id
+      WHERE s.status = 1
+    `;
+    const params = [];
+
+    if (start) {
+      const startIso = dateBoundaryKarachi(start, false);
+      if (startIso) {
+        query += ' AND s.date >= ?';
+        params.push(startIso);
+      }
+    }
+    if (end) {
+      const endIso = dateBoundaryKarachi(end, true);
+      if (endIso) {
+        query += ' AND s.date <= ?';
+        params.push(endIso);
+      }
+    }
+
+    query += ' ORDER BY s.date DESC';
+    const allRows = db.prepare(query).all(...params);
+
+    // Filter to this customer
+    let matched = [];
+    for (const row of allRows) {
+      let data = {};
+      try { data = JSON.parse(row.data_json); } catch (_) {}
+      const extractedId = extractCustomerId(data.customer);
+      if (extractedId != null && String(extractedId) === customerId) {
+        matched.push({ row, data });
+      }
+    }
+
+    // Filter unpaid only
+    if (unpaid_only === '1' || unpaid_only === 'true') {
+      matched = matched.filter(m => Number(m.row.total_cents) > Number(m.row.paid_cents));
+    }
+
+    // Search filter
+    if (search && String(search).trim()) {
+      const q = String(search).trim().toLowerCase();
+      matched = matched.filter(m => {
+        const idMatch = String(m.row.id || '').toLowerCase().includes(q);
+        const refMatch = String(m.data.ref_number || '').toLowerCase().includes(q);
+        const orderMatch = String(m.data.order || '').toLowerCase().includes(q);
+        const dateCode = moment(m.row.date).utcOffset('+05:00').format('YYYYMMDD');
+        const shortRef = `${dateCode}-${String(m.row.id || '').slice(-6).toUpperCase()}`.toLowerCase();
+        const shortMatch = shortRef.includes(q);
+        return idMatch || refMatch || orderMatch || shortMatch;
+      });
+    }
+
+    // Returns for matched sales
+    const saleIds = matched.map(m => m.row.id);
+    const returnsMap = new Map();
+    if (saleIds.length > 0) {
+      const placeholders = saleIds.map(() => '?').join(',');
+      const retRows = db.prepare(`SELECT sale_id, SUM(refund_cents) as total_refund FROM sales_returns WHERE sale_id IN (${placeholders}) GROUP BY sale_id`).all(...saleIds);
+      for (const r of retRows) {
+        returnsMap.set(r.sale_id, Number(r.total_refund || 0));
+      }
+    }
+
+    // Compute totals over all matched
+    let totalBilledCents = 0;
+    let totalPaidCents = 0;
+    let totalDueCents = 0;
+
+    for (const m of matched) {
+      const tc = Number(m.row.total_cents || 0);
+      const pc = Number(m.row.paid_cents || 0);
+      totalBilledCents += tc;
+      totalPaidCents += Math.min(pc, tc);
+      totalDueCents += Math.max(0, tc - pc);
+    }
+
+    // Pagination
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const totalCount = matched.length;
+    const totalPages = Math.ceil(totalCount / limit) || 1;
+    const paged = matched.slice((page - 1) * limit, page * limit);
+
+    const bills = paged.map(m => {
+      const { row, data } = m;
+      const tc = Number(row.total_cents || 0);
+      const pc = Number(row.paid_cents || 0);
+      const dueCents = Math.max(0, tc - pc);
+      const refundCents = returnsMap.get(row.id) || 0;
+      const dateMoment = moment(row.date).utcOffset('+05:00');
+      const shortRef = `${dateMoment.format('YYYYMMDD')}-${String(row.id || '').slice(-6).toUpperCase()}`;
+
+      let paymentType = 'Cash';
+      if (pc >= tc) {
+        paymentType = data.payment_type || 'Cash';
+      } else if (pc === 0) {
+        paymentType = 'Credit';
+      } else {
+        paymentType = 'Mixed';
+      }
+
+      let statusText = 'Completed';
+      if (refundCents > 0) {
+        statusText = refundCents >= tc ? 'Refunded' : 'Partial Return';
+      }
+
+      const items = Array.isArray(data.items) ? data.items : [];
+      const itemsSummary = items.slice(0, 3).map(i => `${i.product_name || 'Item'} x ${i.quantity}`).join(', ');
+
+      return {
+        id: row.id,
+        short_ref: shortRef,
+        ref_number: data.ref_number || '',
+        order: data.order || row.id,
+        date: row.date,
+        date_formatted: dateMoment.format('YYYY-MM-DD hh:mm A'),
+        items_count: items.length,
+        items_summary: itemsSummary + (items.length > 3 ? '...' : ''),
+        total: pkr(tc),
+        total_cents: tc,
+        paid: pkr(pc),
+        paid_cents: pc,
+        due: pkr(dueCents),
+        due_cents: dueCents,
+        payment_type: paymentType,
+        cashier: row.user_name || data.user || 'Unknown',
+        status: statusText,
+        has_returns: refundCents > 0,
+        refund_amount: pkr(refundCents),
+        refund_cents: refundCents
+      };
+    });
+
+    res.json({
+      customer: {
+        id: custRow.id,
+        name: custRow.name
+      },
+      summary: {
+        total_bills: totalCount,
+        total_billed: pkr(totalBilledCents),
+        total_billed_cents: totalBilledCents,
+        total_paid: pkr(totalPaidCents),
+        total_paid_cents: totalPaidCents,
+        total_due: pkr(totalDueCents),
+        total_due_cents: totalDueCents
+      },
+      pagination: {
+        page,
+        limit,
+        total_count: totalCount,
+        total_pages: totalPages
+      },
+      bills
+    });
+  } catch (error) {
+    console.error('Customer bills error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // ==========================================
 // OPENING BALANCES
 // ==========================================
@@ -512,10 +699,10 @@ app.get('/cashbook', (req, res) => {
 
     if (date) {
       query += ' AND date(cb.entry_date) = date(?)';
-      params.push(new Date(date).toISOString().slice(0, 10));
+      params.push(moment(date, ['YYYY-MM-DD', moment.ISO_8601]).utcOffset('+05:00').format('YYYY-MM-DD'));
     } else if (start && end) {
       query += ' AND date(cb.entry_date) >= date(?) AND date(cb.entry_date) <= date(?)';
-      params.push(new Date(start).toISOString().slice(0, 10), new Date(end).toISOString().slice(0, 10));
+      params.push(moment(start, ['YYYY-MM-DD', moment.ISO_8601]).utcOffset('+05:00').format('YYYY-MM-DD'), moment(end, ['YYYY-MM-DD', moment.ISO_8601]).utcOffset('+05:00').format('YYYY-MM-DD'));
     }
 
     query += ' ORDER BY cb.id ASC';
@@ -629,11 +816,11 @@ app.get('/journal', (req, res) => {
     const params = [];
     if (start) {
       query += ' AND date(je.entry_date) >= date(?)';
-      params.push(new Date(start).toISOString().slice(0, 10));
+      params.push(moment(start, ['YYYY-MM-DD', moment.ISO_8601]).utcOffset('+05:00').format('YYYY-MM-DD'));
     }
     if (end) {
       query += ' AND date(je.entry_date) <= date(?)';
-      params.push(new Date(end).toISOString().slice(0, 10));
+      params.push(moment(end, ['YYYY-MM-DD', moment.ISO_8601]).utcOffset('+05:00').format('YYYY-MM-DD'));
     }
 
     query += ' ORDER BY je.entry_date DESC, je.id DESC LIMIT 200';
@@ -732,7 +919,9 @@ app.get('/trial-balance', (_req, res) => {
 // Financial summary dashboard metrics
 app.get('/dashboard-summary', (_req, res) => {
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const todayKarachi = moment().utcOffset('+05:00').format('YYYY-MM-DD');
+    const startIso = new Date(`${todayKarachi}T00:00:00.000+05:00`).toISOString();
+    const endIso = new Date(`${todayKarachi}T23:59:59.999+05:00`).toISOString();
 
     // 1. Total Receivables
     const arRow = db.prepare(`
@@ -751,28 +940,28 @@ app.get('/dashboard-summary', (_req, res) => {
     // 3. Current Cash in Till / Cashbook
     const currentCash = getCashbookBalance();
 
-    // 4. Today's Collections (Customer Payments + Cash Sales)
+    // 4. Today's Collections (Customer Payments + Cash Sales in Karachi day boundaries)
     const collectionsRow = db.prepare(`
       SELECT COALESCE(SUM(inflow_cents), 0) AS total
       FROM cashbook_entries
-      WHERE date(entry_date) = date(?) AND entry_type IN ('CASH_SALE', 'CUSTOMER_PAYMENT')
-    `).get(today);
+      WHERE entry_date >= ? AND entry_date <= ? AND entry_type IN ('CASH_SALE', 'CUSTOMER_PAYMENT')
+    `).get(startIso, endIso);
     const todayCollections = Number(collectionsRow ? collectionsRow.total : 0);
 
-    // 5. Today's Supplier Payments
+    // 5. Today's Supplier Payments in Karachi day boundaries
     const supplierPayRow = db.prepare(`
       SELECT COALESCE(SUM(amount_cents), 0) AS total
       FROM payments
-      WHERE party_type = 'supplier' AND date(payment_date) = date(?)
-    `).get(today);
+      WHERE party_type = 'supplier' AND payment_date >= ? AND payment_date <= ?
+    `).get(startIso, endIso);
     const todaySupplierPayments = Number(supplierPayRow ? supplierPayRow.total : 0);
 
-    // 6. Today's Expenses
+    // 6. Today's Expenses in Karachi day boundaries
     const expenseRow = db.prepare(`
       SELECT COALESCE(SUM(amount_cents), 0) AS total
       FROM expenses
-      WHERE date(expense_date) = date(?)
-    `).get(today);
+      WHERE expense_date >= ? AND expense_date <= ?
+    `).get(startIso, endIso);
     const todayExpenses = Number(expenseRow ? expenseRow.total : 0);
 
     // 7. Overdue accounts count
@@ -780,7 +969,7 @@ app.get('/dashboard-summary', (_req, res) => {
       SELECT COUNT(*) AS count
       FROM purchases
       WHERE purchase_status = 'received' AND payment_status != 'paid' AND due_date IS NOT NULL AND date(due_date) < date(?)
-    `).get(today).count;
+    `).get(todayKarachi).count;
 
     res.json({
       total_receivables: pkr(totalReceivables),

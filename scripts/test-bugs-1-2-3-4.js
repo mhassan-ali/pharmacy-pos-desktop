@@ -66,10 +66,10 @@ function seedDatabase(testAppData) {
   // Insert Users: Owner (id: 1) and Cashier (id: 2, perm_transactions: 0)
   const passwordOwner = require('bcrypt').hashSync('owner-pass', 10);
   const passwordCashier = require('bcrypt').hashSync('cashier-pass', 10);
-  db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings)
-    VALUES (1,'owner','Pharmacy Owner',?,1,1,1,1,1)`).run(passwordOwner);
-  db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings)
-    VALUES (2,'cashier','Store Cashier',?,0,1,1,0,0)`).run(passwordCashier);
+  db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings,is_owner)
+    VALUES (1,'owner','Pharmacy Owner',?,1,1,1,1,1,1)`).run(passwordOwner);
+  db.prepare(`INSERT OR REPLACE INTO users(id,username,fullname,password,perm_users,perm_products,perm_categories,perm_transactions,perm_settings,is_owner)
+    VALUES (2,'cashier','Store Cashier',?,0,1,1,0,0,0)`).run(passwordCashier);
 
   // Categories & Suppliers
   db.prepare(`INSERT OR REPLACE INTO categories(id,name,data_json) VALUES (1,'Medicines','{"name":"Medicines"}')`).run();
